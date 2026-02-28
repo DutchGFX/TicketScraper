@@ -1,0 +1,7 @@
+click
+Flask
+pandas
+PyYAML
+requests
+Playwright
+beautifulsoup4
