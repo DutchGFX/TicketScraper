@@ -24,36 +24,23 @@ This script joins facets + totalpricerange and prints two tables:
 Usage:
     python scripts/parse_ticketmaster.py                    # newest .pkl in ../.cache/
     python scripts/parse_ticketmaster.py .cache/myfile.pkl  # specific file
-
-Interactive use (all module-level vars available after the script runs):
-    python -i scripts/parse_ticketmaster.py
 """
 
 import logging
 import sys
-from collections import defaultdict
 from pathlib import Path
+
+import pandas as pd
 
 from speclistings.io import load_pickle, pick_newest_pkl
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-CACHE_DIR = SCRIPT_DIR.parent / ".cache"
-
+pd.set_option('display.width', 10000, 'display.max_columns', 1000)
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 
-
-# ── I/O helpers ───────────────────────────────────────────────────────────────
-
-def header(title: str):
-    """Print a bold section header."""
-    logging.info(f"\n{'═' * 60}")
-    logging.info(f"  {title}")
-    logging.info(f"{'═' * 60}")
+CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
 
 
 # ── Intercept accessors ───────────────────────────────────────────────────────
-# The pickle stores intercepts as a dict keyed by endpoint name, so these are
-# simple lookups rather than URL-pattern searches.
 
 def get_quickpicks(intercepted: dict) -> dict | None:
     """
@@ -86,7 +73,7 @@ def get_price_range(intercepted: dict) -> list | None:
     Return the price range list, or None if not captured.
 
     Each entry maps one or more offer IDs to a totalPriceRange.
-    Use build_price_lookup() to convert this into an offer_id -> price dict.
+    Pass the result to build_price_df() to get a joinable DataFrame.
     """
     r = intercepted.get("totalpricerange")
     if not r:
@@ -96,16 +83,18 @@ def get_price_range(intercepted: dict) -> list | None:
     return entries if isinstance(entries, list) else None
 
 
-# ── Data builders ─────────────────────────────────────────────────────────────
+# ── DataFrame builders ────────────────────────────────────────────────────────
 
-def build_price_lookup(price_range: list) -> dict:
+def build_price_df(price_range: list) -> pd.DataFrame:
     """
-    Build and return a dict mapping offer_id -> total price (float).
+    Build a DataFrame mapping offer_id -> total_price from the price range list.
 
-    Iterates the price range list and indexes every offer ID present.
+    Explodes the offers[] array so each row is one offer ID.
     Prices reflect the all-in total (face value + fees) in USD.
+
+    Columns: offer_id, total_price
     """
-    lookup = {}
+    rows = []
     for entry in price_range:
         if not isinstance(entry, dict):
             continue
@@ -114,137 +103,124 @@ def build_price_lookup(price_range: list) -> dict:
                  else pr.get("max") if isinstance(pr, dict)
         else None)
         for offer_id in entry.get("offers", []):
-            lookup[offer_id] = price
-    return lookup
+            rows.append({"offer_id": offer_id, "total_price": price})
+    return pd.DataFrame(rows)
 
 
-def build_section_summary(facets: list, price_lookup: dict) -> dict:
+def build_facets_df(facets: list) -> pd.DataFrame:
     """
-    Collapse the per-offer-group facets into a per-section summary:
-      { section_name: { "count": int, "prices": set[float] } }
+    Build a DataFrame from the section-level facets list.
 
+    Extracts the first offer ID from each entry's offers[] array for joining.
     Only available entries (available=True) are included.
-    A section may have multiple price points if it has both primary
-    and resale inventory, or multiple price levels.
+
+    Returns
+    -------
+    pd.DataFrame
+        Section/offer level data
+        Columns: section, count, inv_type, offer_type, offer_id
     """
-    summary: dict = defaultdict(lambda: {"count": 0, "prices": set()})
-    for e in facets:
-        if not e.get("available"):
-            continue
-        sec = e.get("section", "?")
-        price = price_lookup.get((e.get("offers") or [""])[0])
-        summary[sec]["count"] += e.get("count", 0)
-        if price is not None:
-            summary[sec]["prices"].add(price)
-    return dict(summary)
+    return pd.DataFrame(
+        {
+            "section"   : e.get("section", "?"),
+            "count"     : e.get("count", 0),
+            "inv_type"  : ", ".join(e.get("inventoryTypes", [])),
+            "offer_type": ", ".join(e.get("offerTypes", [])),
+            "offer_id"  : (e.get("offers") or [""])[0]
+        } for e in facets if e.get('available')
+    )
+
+
+def build_inventory_df(facets_df: pd.DataFrame, price_df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Join facets and price DataFrames on offer_id.
+
+    Returns
+    -------
+    pd.DataFrame
+        a merged DataFrame sorted by section then total_price.
+        Columns: section, count, inv_type, offer_type, offer_id, total_price
+    """
+    return (
+        facets_df
+        .merge(price_df, on="offer_id", how="left")
+        .sort_values(["section", "total_price"])
+        .reset_index(drop=True)
+    )
+
+
+def build_section_summary_df(inventory_df_: pd.DataFrame) -> pd.DataFrame:
+    """
+    Collapse the inventory DataFrame into a per-section summary.
+
+    Aggregates total seat count and collects all distinct price points per
+    section. Multiple prices indicate mixed primary/resale or tiered pricing.
+
+    Columns: section, total_seats, prices
+    """
+
+    def fmt_prices(prices):
+        return ", ".join(f"${p:.2f}" for p in sorted(prices.dropna().unique()))
+
+    return (
+        inventory_df_
+        .groupby("section", sort=True)
+        .agg(total_seats=("count", "sum"), prices=("total_price", fmt_prices))
+        .reset_index()
+    )
 
 
 # ── Printers ──────────────────────────────────────────────────────────────────
 
-def print_offer_group_table(facets: list, price_lookup: dict):
-    """
-    Print the detailed offer-group table.
-
-    One row per section/offer combination, sorted by section then price.
-    Shows seat count, availability, inventory type (primary/resale),
-    offer type (standard/platinum/etc.), and all-in total price.
-    """
-    header(f"OFFER-GROUP DETAIL  ({len(facets)} rows)")
-    logging.info(f"  {'Section':<12} {'Count':<7} {'Avail':<7} {'Inv Type':<12} {'Offer Type':<12} {'Total Price'}")
-    logging.info(f"  {'-' * 12} {'-' * 7} {'-' * 7} {'-' * 12} {'-' * 12} {'-' * 11}")
-
-    def sort_key(e):
-        return (e.get("section", ""), price_lookup.get((e.get("offers") or [""])[0]) or 0)
-
-    for e in sorted(facets, key=sort_key):
-        offer_id = (e.get("offers") or [""])[0]
-        price = price_lookup.get(offer_id)
-        logging.info(
-            f"  {e.get('section', '?'):<12}"
-            f" {str(e.get('count', '?')):<7}"
-            f" {str(e.get('available', '?')):<7}"
-            f" {', '.join(e.get('inventoryTypes', [])):<12}"
-            f" {', '.join(e.get('offerTypes', [])):<12}"
-            f" {'$' + f'{price:.2f}' if price is not None else '?'}"
-        )
-
-    avail = [e for e in facets if e.get("available")]
-    total = sum(e.get("count", 0) for e in avail)
-    prices = [p for p in (price_lookup.get((e.get("offers") or [""])[0]) for e in avail) if p]
-    logging.info(f"\n  Available seat-slots : {total}")
-    if prices:
-        logging.info(f"  Price range          : ${min(prices):.2f} – ${max(prices):.2f}")
+def header(title: str):
+    logging.info(f"\n{'═' * 60}\n  {title}\n{'═' * 60}")
 
 
-def print_section_summary_table(section_summary: dict):
-    """
-    Print a collapsed per-section table.
+def print_inventory(inventory_df_: pd.DataFrame):
+    """Print the offer-group detail table and a summary footer."""
+    header(f"OFFER-GROUP DETAIL  ({len(inventory_df_)} rows)")
+    display = inventory_df_.copy()
+    display["total_price"] = display["total_price"].apply(lambda p: f"${p:.2f}" if pd.notna(p) else "?")
+    logging.info(display.to_string(index=False))
+    logging.info(f"\n  Total seats : {inventory_df_['count'].sum()}")
+    logging.info(
+        f"  Price range : ${inventory_df_['total_price'].min():.2f} – ${inventory_df_['total_price'].max():.2f}")
 
-    Shows total seat count and all distinct price points available in each
-    section. Multiple prices indicate mixed primary/resale or multi-level
-    pricing within the same section.
-    """
-    header(f"SECTION SUMMARY  ({len(section_summary)} sections)")
-    logging.info(f"  {'Section':<12} {'Seats':<8} {'Price(s)'}")
-    logging.info(f"  {'-' * 12} {'-' * 8} {'-' * 30}")
-    for sec, info in sorted(section_summary.items()):
-        price_strs = ", ".join(f"${p:.2f}" for p in sorted(info["prices"]))
-        logging.info(f"  {sec:<12} {info['count']:<8} {price_strs}")
+
+def print_section_summary(summary_df_: pd.DataFrame):
+    """Print the collapsed per-section summary table."""
+    header(f"SECTION SUMMARY  ({len(summary_df_)} sections)")
+    logging.info(summary_df_.to_string(index=False))
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
-def main():
-    logging.info(f"Scraped at : {data.get('scraped_at', 'unknown')}")
-    logging.info(f"URL        : {data.get('url', 'unknown')}")
+def load_ticketmaster_pkl(pkl_path_: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Load a pickle, parse its intercepts, and return (inventory_df, summary_df).
 
-    if not intercepted:
-        logging.info("\nNo intercepts found in this pickle.")
-        logging.info("Re-run the scraper — the page may have loaded before intercepts were registered.")
-        return
+    If pkl_path is None, the newest .pkl in CACHE_DIR is used.
+    """
+    data = load_pickle(pkl_path_)
+    intercepted = data["intercepted"]
 
     price_range = get_price_range(intercepted)
     facets = get_facets(intercepted)
 
     if price_range is None:
-        logging.info("\nMissing: totalpricerange intercept.")
-        return
+        raise ValueError("Missing: totalpricerange intercept.")
     if facets is None:
-        logging.info("\nMissing: facets intercept.")
-        return
+        raise ValueError("Missing: facets intercept.")
 
-    price_lookup = build_price_lookup(price_range)
-    section_summary = build_section_summary(facets, price_lookup)
+    price_df = build_price_df(price_range)
+    facets_df = build_facets_df(facets)
+    inventory_df_ = build_inventory_df(facets_df, price_df)
+    summary_df_ = build_section_summary_df(inventory_df_)
+    return inventory_df_, summary_df_
 
-    print_offer_group_table(facets, price_lookup)
-    print_section_summary_table(section_summary)
-
-
-# ── Module-level load ─────────────────────────────────────────────────────────
-
-if len(sys.argv) > 1:
-    _pkl_path = Path(sys.argv[1])
-else:
-    _pkl_path = pick_newest_pkl()
-
-data = load_pickle(_pkl_path)
-
-# Support both old pickle format (intercepted_api_responses list) and new
-# format (intercepted dict keyed by endpoint name).
-_raw = data.get("intercepted")
-if isinstance(_raw, dict):
-    intercepted = _raw
-else:
-    # Legacy: convert list to dict using URL-based classification
-    intercepted = {}
-    for r in (data.get("intercepted_api_responses") or []):
-        url = r.get("url", "").lower()
-        if "quickpicks" in url:
-            intercepted["quickpicks"] = r
-        elif "totalpricerange" in url:
-            intercepted["totalpricerange"] = r
-        elif "facets" in url and "compress=places" in url and len(r["body"].get("facets", [])) > 10:
-            intercepted["facets"] = r
 
 if __name__ == "__main__":
-    main()
+    pkl_path = Path(sys.argv[1]) if len(sys.argv) > 1 else pick_newest_pkl()
+    inventory_df, summary_df = load_ticketmaster_pkl(pkl_path)
+    print_inventory(inventory_df)
+    print_section_summary(summary_df)
