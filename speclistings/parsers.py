@@ -162,6 +162,36 @@ def build_picks_df(picks_: list, price_df_: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def parse_discover_data(data: dict) -> pd.DataFrame:
+    """
+    Parse the events from a Ticketmaster discover scrape into a DataFrame.
+
+    Parameters
+    ----------
+    data : dict
+        The dict loaded from a discover pickle, containing 'events' list.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per event with relevant fields flattened.
+    """
+    events = data.get("events", [])
+    if not events:
+        return pd.DataFrame()
+
+    df = pd.json_normalize(events)
+    df = df.rename(columns={
+        "dates.startDate": "start_date",
+        "venue.name"     : "venue",
+        "venue.city"     : "city",
+        "venue.state"    : "state",
+        "soldOut"        : "sold_out",
+    })
+    df["start_date"] = pd.to_datetime(df["start_date"], utc=True).dt.tz_convert("America/New_York")
+    return df.sort_values("start_date").reset_index(drop=True)
+
+
 def parse_ticketmaster_data(data_: dict) -> pd.DataFrame:
     """
     Parse the intercepts from a Ticketmaster scrape

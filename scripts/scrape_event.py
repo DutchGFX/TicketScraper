@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 from speclistings.io import slugify
-from speclistings.scraping import scrape, TARGET_KEYS
+from speclistings.scraping import scrape_event, TARGET_KEYS
 
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -49,7 +49,7 @@ if __name__ == "__main__":
     url = args.url
 
     # actual scraping
-    data = asyncio.run(scrape(url))
+    data = asyncio.run(scrape_event(url))
 
     # save to file
     out_path = CACHE_DIR / f"{slugify(url)}_{int(time.time())}.pkl"
