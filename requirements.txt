@@ -1,7 +1,9 @@
 click
 Flask
+httpx
 pandas
 PyYAML
 requests
 Playwright
 beautifulsoup4
+python-dotenv

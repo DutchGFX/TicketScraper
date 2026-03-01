@@ -19,7 +19,9 @@ python scripts/parse_discover_pickle.py .cache/discover.pkl   # specific file
 
 import logging
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -45,7 +47,10 @@ if __name__ == "__main__":
 
     data = load_pickle(pkl_path)
     logging.info(f"Region: {data.get('region')}")
-    logging.info(f"Scraped at: {data.get('scraped_at')}")
+    scraped_at = data.get("scraped_at")
+    if scraped_at:
+        scraped_at = datetime.fromisoformat(scraped_at).astimezone(ZoneInfo("America/New_York"))
+    logging.info(f"Scraped at: {scraped_at}")
     logging.info(f"Total reported: {data.get('total')}")
 
     events_df_ = parse_discover_data(data)

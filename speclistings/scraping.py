@@ -1,19 +1,17 @@
 import asyncio
-import json
 import logging
-import math
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
 from playwright.async_api import Browser, BrowserContext, Page, Response, async_playwright
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
-
-BASE_URL = "https://www.ticketmaster.com"
 
 QUICKPICKS_PAGE_SIZE = 40
 
@@ -25,22 +23,211 @@ TARGET_ENDPOINTS = [
 ]
 TARGET_KEYS = {key for key, _ in TARGET_ENDPOINTS}
 
-# Headers required by the API (cookies added separately from session)
-STATIC_HEADERS_FOR_DISCOVER_EVENTS = {
-    "accept"         : "*/*",
-    "accept-language": "en-US",
-    "referer"        : None,
-    "x-tmclient-app" : "marketplace_fe",
-    "x-tmlangcode"   : "en-us",
-    "x-tmplatform"   : "global",
-}
+DISCOVERY_API_URL = "https://app.ticketmaster.com/discovery/v2/events"
+DISCOVERY_PAGE_SIZE = 200
+# API constraint: size * page < 1000 — with size=200 this means pages 0–4
+DISCOVERY_MAX_PAGE = (1000 - 1) // DISCOVERY_PAGE_SIZE
+DISCOVERY_RATE_LIMIT_DELAY = 0.25  # seconds between requests (5 req/s limit)
 
-CATEGORY_IDS = {
-    "concerts": "KZFzniwnSyZfZ7v7nJ",
-    "sports"  : "KZFzniwnSyZfZ7v7nE",
-    "theater" : "KZFzniwnSyZfZ7v7na",
-    "family"  : "family",
-}
+
+async def _fetch_events_page(client: httpx.AsyncClient, page: int, params: dict) -> dict:
+    """
+    Fetch a single page from the Ticketmaster Discovery API.
+
+    Parameters
+    ----------
+    client : httpx.AsyncClient
+    page : int
+        Zero-indexed page number. Must satisfy size * page < 1000.
+    params : dict
+        Base query parameters (without 'page').
+
+    Returns
+    -------
+    dict
+        Raw API response.
+    """
+    resp = await client.get(DISCOVERY_API_URL, params={**params, "page": page})
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _build_params(api_key: str, postal_code, radius, start_datetime, end_datetime, size) -> dict:
+    params = {
+        "apikey"     : api_key,
+        "countryCode": "US",
+        "sort"       : "date,asc",
+        "size"       : size,
+        "source"     : "ticketmaster",
+    }
+    if postal_code:
+        params["postalCode"] = postal_code
+    if radius:
+        params["radius"] = radius
+    params["startDateTime"] = start_datetime or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if end_datetime:
+        params["endDateTime"] = end_datetime
+    return params
+
+
+async def discover_events_api(
+        postal_code: str | None = None,
+        radius: int | None = None,
+        start_datetime: str | None = None,
+        end_datetime: str | None = None,
+        num_events: int = 1000,
+        size: int = DISCOVERY_PAGE_SIZE,
+        page: int | None = None,
+) -> dict:
+    """
+    Fetch US events from the Ticketmaster Discovery API (no browser needed).
+
+    Requires TICKETMASTER_API_KEY environment variable.
+
+    If page is given, fetches only that page. If page is None, fetches pages
+    until num_events is reached or the API's deep-paging limit is hit.
+
+    Parameters
+    ----------
+    postal_code : str, optional
+        Postal code to search near.
+    radius : int, optional
+        Search radius in miles around postal_code.
+    start_datetime : str, optional
+        Lower bound for event start time (ISO 8601).
+    end_datetime : str, optional
+        Upper bound for event start time (ISO 8601).
+    num_events : int
+        Maximum number of events to fetch (default 1000). Capped by API at 1000.
+    size : int
+        Events per page (max 200).
+    page : int, optional
+        Fetch a single page. None fetches pages up to num_events.
+
+    Returns
+    -------
+    dict
+        {"scraped_at": str, "total": int, "events": list}
+    """
+    api_key = os.environ.get("TICKETMASTER_API_KEY")
+    if not api_key:
+        raise ValueError("TICKETMASTER_API_KEY environment variable not set")
+
+    params = _build_params(api_key, postal_code, radius, start_datetime, end_datetime, size)
+    all_events = []
+    total_elements = 0
+
+    async with httpx.AsyncClient(timeout=30) as client:
+        if page is not None:
+            data = await _fetch_events_page(client, page, params)
+            all_events = data.get("_embedded", {}).get("events", [])
+            total_elements = data.get("page", {}).get("totalElements", 0)
+        else:
+            current_page = 0
+            while len(all_events) < num_events:
+                data = await _fetch_events_page(client, current_page, params)
+                events = data.get("_embedded", {}).get("events", [])
+                all_events.extend(events)
+
+                page_info = data.get("page", {})
+                total_elements = page_info.get("totalElements", 0)
+                total_pages = page_info.get("totalPages", 1)
+
+                logger.info(f"  Page {current_page + 1}/{total_pages}: {len(events)} events "
+                            f"(total so far: {len(all_events)}/{total_elements})")
+
+                current_page += 1
+                if current_page >= total_pages or current_page > DISCOVERY_MAX_PAGE:
+                    break
+
+                await asyncio.sleep(DISCOVERY_RATE_LIMIT_DELAY)
+
+    return {
+        "scraped_at": datetime.now(timezone.utc).isoformat(),
+        "total"     : total_elements,
+        "events"    : all_events[:num_events],
+    }
+
+
+async def discover_all_events(
+        postal_code: str | None = None,
+        radius: int | None = None,
+        end_datetime: str | None = None,
+) -> dict:
+    """
+    Fetch all US events by cursoring forward on startDateTime.
+
+    Repeatedly calls the Discovery API with sort=date,asc, advancing
+    startDateTime to the last returned event's date after each batch.
+    Deduplicates by event ID to handle overlap at boundaries.
+
+    Requires TICKETMASTER_API_KEY environment variable.
+
+    Parameters
+    ----------
+    postal_code : str, optional
+        Postal code to search near.
+    radius : int, optional
+        Search radius in miles around postal_code.
+    end_datetime : str, optional
+        Upper bound for event start time (ISO 8601).
+    Returns
+    -------
+    dict
+        {"scraped_at": str, "total_fetched": int, "events": list}
+    """
+    api_key = os.environ.get("TICKETMASTER_API_KEY")
+    if not api_key:
+        raise ValueError("TICKETMASTER_API_KEY environment variable not set")
+
+    seen: dict[str, dict] = {}
+    start_datetime = None
+    batch = 0
+    total_elements = 0
+
+    async with httpx.AsyncClient(timeout=30) as client:
+        while True:
+            batch += 1
+            params = _build_params(api_key, postal_code, radius, start_datetime, end_datetime,
+                                   size=DISCOVERY_PAGE_SIZE)
+            current_page = 0
+            batch_events = []
+
+            while True:
+                data = await _fetch_events_page(client, current_page, params)
+                events = data.get("_embedded", {}).get("events", [])
+                batch_events.extend(events)
+
+                page_info = data.get("page", {})
+                total_elements = page_info.get("totalElements", 0)
+                total_pages = page_info.get("totalPages", 1)
+
+                current_page += 1
+                if current_page >= total_pages or current_page > DISCOVERY_MAX_PAGE:
+                    break
+
+                await asyncio.sleep(DISCOVERY_RATE_LIMIT_DELAY)
+
+            new = sum(1 for e in batch_events if e["id"] not in seen)
+            for event in batch_events:
+                seen[event["id"]] = event
+
+            logger.info(f"  Batch {batch}: {len(batch_events)} fetched, {new} new "
+                        f"(unique: {len(seen)}/{total_elements})")
+
+            # If we didn't hit the cap, there are no more events
+            if len(batch_events) < DISCOVERY_MAX_PAGE * DISCOVERY_PAGE_SIZE:
+                break
+
+            # Advance cursor to the last event's date
+            start_datetime = batch_events[-1]["dates"]["start"]["dateTime"]
+            await asyncio.sleep(DISCOVERY_RATE_LIMIT_DELAY)
+
+    return {
+        "scraped_at"   : datetime.now(timezone.utc).isoformat(),
+        "total_fetched": len(seen),
+        "events"       : list(seen.values()),
+    }
 
 
 def classify_url(url: str) -> str | None:
@@ -84,6 +271,7 @@ async def make_browser(pw, headless: bool = True) -> tuple[Browser, BrowserConte
         headless=headless,
         args=["--disable-blink-features=AutomationControlled"],
     )
+
     context = await browser.new_context(
         viewport={"width": 1280, "height": 900},
         user_agent=(
@@ -255,125 +443,3 @@ async def scrape_event(url: str) -> dict:
         await browser.close()
 
     return {"url": url, "scraped_at": datetime.now(timezone.utc).isoformat(), "intercepted": intercepted}
-
-
-# ==========================================================================
-#       Discover Events
-# ==========================================================================
-async def _fetch_categoryEvents_page(context, category: str, pagenum: int, region: str,
-                                     retries: int = 3, base_delay: float = 3.0):
-    """
-    Fetch a single page from the categoryEvents API via the Playwright context.
-
-    Parameters
-    ----------
-    context : playwright BrowserContext
-        Authenticated browser context with session cookies.
-    category : str
-        Category name (concerts, sports, theater, family).
-    pagenum : int
-        Page number (0-indexed; page 0 should come from __NEXT_DATA__).
-    region : str
-        DMA region code.
-    retries : int
-        Number of retry attempts on 403/429 before raising.
-    base_delay : float
-        Seconds to wait on first retry; doubles each attempt.
-
-    Returns
-    -------
-    dict
-        Parsed JSON response body.
-    """
-    category_id = CATEGORY_IDS[category]
-    logger.info(f'Fetching for category {category}')
-    discover_url = f"{BASE_URL}/discover/{category}"
-    url = f"{BASE_URL}/api/search/events/category/{category_id}?page={pagenum}&region={region}"
-    headers = {**STATIC_HEADERS_FOR_DISCOVER_EVENTS, "x-tmregion": region, 'referer': discover_url}
-    delay = base_delay
-    for attempt in range(retries + 1):
-        resp = await context.request.get(url, headers=headers)
-        if resp.status == 200:
-            return await resp.json()
-        if resp.status in (403, 429) and attempt < retries:
-            logger.warning(f"  HTTP {resp.status} on page {pagenum} "
-                           f"(attempt {attempt + 1}/{retries}) — sleeping {delay:.0f}s")
-            await asyncio.sleep(delay)
-            delay *= 2
-        else:
-            raise RuntimeError(f"page {pagenum}: HTTP {resp.status} after {attempt + 1} attempt(s)")
-    raise RuntimeError('Ended loop without fetching any events')
-
-
-async def scrape_discover(region: str = "200",
-                          max_pages: int | None = 5,
-                          category: str = "sports") -> dict:
-    """
-    Scrape all concert events from the Ticketmaster discovery page.
-
-    Parameters
-    ----------
-    region : str
-        DMA region code. Default ``"200"`` (Boston).
-    max_pages : int or None
-        Maximum number of pages to fetch. ``None`` fetches all.
-    category : str
-        Category name (concerts, sports, theater, family).
-
-    Returns
-    -------
-    dict
-        ``{"url": str, "scraped_at": str, "region": str,
-           "total": int, "events": list[dict]}``
-    """
-    async with async_playwright() as pw:
-        browser, context = await make_browser(pw, headless=True)
-        page = await context.new_page()
-
-        # ── Page load: get page 0 from __NEXT_DATA__ ──────────────────────
-        discover_url = f"{BASE_URL}/discover/{category}"
-        logger.info(f"Navigating → {discover_url}")
-        await page.goto(discover_url, wait_until="domcontentloaded", timeout=60_000)
-        await page.wait_for_selector("a[href*='/event/']", timeout=15_000)
-
-        next_data_raw = await page.evaluate(
-            "() => { const el = document.getElementById('__NEXT_DATA__'); "
-            "return el ? el.textContent : null; }"
-        )
-        nd = json.loads(next_data_raw)
-        queries = nd["props"]["pageProps"]["initialReduxState"]["api"]["queries"]
-        page0 = next((v["data"] for k, v in queries.items() if k.startswith("categoryEvents")), None)
-        if page0 is None:
-            raise RuntimeError("categoryEvents not found in __NEXT_DATA__")
-
-        total = page0["total"]
-        all_events = list(page0.get("events", []))
-        page_size = len(all_events)
-        logger.info(f"Page 0 (SSR): {page_size} events  (total={total:,})")
-
-        # ── Paginate pages 1..N via API replay ────────────────────────────
-        n_pages = math.ceil(total / page_size) if page_size else 1
-        if max_pages is not None:
-            n_pages = min(n_pages, max_pages)
-
-        for p in range(1, n_pages):
-            await asyncio.sleep(1.0)  # ~1 req/s to avoid 403s
-            body = await _fetch_categoryEvents_page(context, category, p, region)
-            events = body.get("events", [])
-            all_events += events
-            logger.info(f"Page {p:>4}: {len(events):>3} events (running total: {len(all_events):,} / {total:,})")
-            if not events:
-                logger.info("  Empty page — stopping early.")
-                break
-
-        await browser.close()
-
-    result = {
-        "url"       : discover_url,
-        "scraped_at": datetime.now(timezone.utc).isoformat(),
-        "region"    : region,
-        "total"     : total,
-        "events"    : all_events,
-    }
-    logger.info(f"\nDone — {len(all_events):,} events fetched (reported total: {total:,})")
-    return result

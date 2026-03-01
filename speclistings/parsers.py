@@ -164,7 +164,7 @@ def build_picks_df(picks_: list, price_df_: pd.DataFrame) -> pd.DataFrame:
 
 def parse_discover_data(data: dict) -> pd.DataFrame:
     """
-    Parse the events from a Ticketmaster discover scrape into a DataFrame.
+    Parse the events from a Ticketmaster Discovery API pickle into a DataFrame.
 
     Parameters
     ----------
@@ -182,13 +182,20 @@ def parse_discover_data(data: dict) -> pd.DataFrame:
 
     df = pd.json_normalize(events)
     df = df.rename(columns={
-        "dates.startDate": "start_date",
-        "venue.name"     : "venue",
-        "venue.city"     : "city",
-        "venue.state"    : "state",
-        "soldOut"        : "sold_out",
+        "name"                : "title",
+        "dates.start.dateTime": "start_date",
+        "dates.status.code"   : "status",
+        "_embedded.venues"    : "venues",
     })
-    df["start_date"] = pd.to_datetime(df["start_date"], utc=True).dt.tz_convert("America/New_York")
+
+    if "venues" in df.columns:
+        df["venue"] = df["venues"].apply(lambda v: v[0].get("name") if v else None)
+        df["city"]  = df["venues"].apply(lambda v: v[0].get("city", {}).get("name") if v else None)
+        df["state"] = df["venues"].apply(lambda v: v[0].get("state", {}).get("stateCode") if v else None)
+
+    if "start_date" in df.columns:
+        df["start_date"] = pd.to_datetime(df["start_date"], utc=True).dt.tz_convert("America/New_York")
+
     return df.sort_values("start_date").reset_index(drop=True)
 
 

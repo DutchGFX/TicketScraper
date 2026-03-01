@@ -1,6 +1,10 @@
 import logging
+from pathlib import Path
 
 import pandas as pd
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parent.parent / '.env')
 
 pd.set_option("display.width", 10000, "display.max_columns", 1000)
 logging.basicConfig(
