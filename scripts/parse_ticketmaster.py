@@ -36,9 +36,6 @@ import pandas as pd
 from speclistings.io import load_pickle, pick_newest_pkl
 from speclistings.parsers import (parse_ticketmaster_data)
 
-pd.set_option("display.width", 10000, "display.max_columns", 1000)
-logging.basicConfig(level=logging.INFO, format="%(message)s")
-
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
 
 
@@ -89,9 +86,9 @@ def print_picks(picks_df: pd.DataFrame):
     """
     header(f"PICKS DETAIL  ({len(picks_df)} rows)")
     display_ = picks_df.drop(columns=["offer_id"], errors="ignore").copy()
-    logging.info(display_.to_string(index=False))
-    logging.info(f"\n  Total seats : {picks_df['num_seats'].sum()}")
-    logging.info(f"  Price range : ${picks_df['price'].min():.2f} – ${picks_df['price'].max():.2f}")
+    logging.info(f'\n{display_.to_string(index=False)}')
+    logging.info(f"Total seats : {picks_df['num_seats'].sum()}")
+    logging.info(f"Price range : ${picks_df['price'].min():.2f} – ${picks_df['price'].max():.2f}")
 
 
 def print_section_summary(summary_df: pd.DataFrame):

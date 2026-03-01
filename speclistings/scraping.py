@@ -6,7 +6,7 @@ from pathlib import Path
 
 from playwright.async_api import Browser, BrowserContext, Page, Response, async_playwright
 
-logging.basicConfig(level=logging.INFO, format="%(message)s")
+logger = logging.getLogger(__name__.split(".")[-1])
 
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -43,14 +43,16 @@ def classify_url(url_: str) -> str | None:
     return None
 
 
-async def make_browser(pw_) -> tuple[Browser, BrowserContext]:
+async def make_browser(pw_, headless: bool = True) -> tuple[Browser, BrowserContext]:
     """
     Launch Chromium with a realistic context to reduce bot detection.
 
     Parameters
     ----------
     pw_ : Playwright
-        The Playwright instance from async_playwright().__aenter__().
+        The Playwright instance from async_playwright().__aenter__().\
+    headless : bool, default=True
+        if True, will launch a headless browser
 
     Returns
     -------
@@ -58,7 +60,7 @@ async def make_browser(pw_) -> tuple[Browser, BrowserContext]:
         The launched browser and configured context.
     """
     browser = await pw_.chromium.launch(
-        headless=False,
+        headless=headless,
         args=["--disable-blink-features=AutomationControlled"],
     )
     context = await browser.new_context(
@@ -71,9 +73,7 @@ async def make_browser(pw_) -> tuple[Browser, BrowserContext]:
         locale="en-US",
         timezone_id="America/New_York",
     )
-    await context.add_init_script(
-        "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
-    )
+    await context.add_init_script("Object.defineProperty(navigator, 'webdriver', { get: () => undefined });")
     return browser, context
 
 
@@ -109,7 +109,7 @@ async def wait_for_intercepts(page_: Page, intercepted_: dict, timeout: float = 
             req_headers = await response_.request.all_headers()
             intercepted_[key] = {"url"            : response_.url, "status": response_.status, "body": body,
                                  "request_headers": req_headers}
-            logging.info(f"  [✓] {key:<20} {response_.status}  {response_.url[:70]}")
+            logger.info(f"  [✓] {key:<20} {response_.status}  {response_.url[:70]}")
             check()
         except Exception as exc:
             logging.warning(f"  [!] {response_.url[:60]}: {exc}")
@@ -118,7 +118,7 @@ async def wait_for_intercepts(page_: Page, intercepted_: dict, timeout: float = 
 
     try:
         await asyncio.wait_for(all_received.wait(), timeout=timeout)
-        logging.info("  All intercepts received.")
+        logger.info("  All intercepts received.")
     except asyncio.TimeoutError:
         missing = TARGET_KEYS - intercepted_.keys()
         logging.warning(f"  Timeout — missing: {missing}")
@@ -183,14 +183,14 @@ async def fetch_all_quickpicks(context_: BrowserContext, base_url_: str, first_b
     total = first_body_.get("total", 0)
     all_picks = list(first_body_.get("picks", []))
     pages_needed = (total - len(all_picks) + QUICKPICKS_PAGE_SIZE - 1) // QUICKPICKS_PAGE_SIZE
-    logging.info(f"  Quickpicks: {len(all_picks)}/{total} — fetching {pages_needed} more page(s)")
+    logger.info(f"  Quickpicks: {len(all_picks)}/{total} — fetching {pages_needed} more page(s)")
 
     for i in range(pages_needed):
         offset = (i + 1) * QUICKPICKS_PAGE_SIZE
         body_ = await fetch_quickpicks_page(context_, base_url_, offset, request_headers_)
         picks = body_.get("picks", [])
         all_picks.extend(picks)
-        logging.info(f"  [+] offset={offset}  got {len(picks)}  total so far={len(all_picks)}")
+        logger.info(f"  [+] offset={offset}  got {len(picks)}  total so far={len(all_picks)}")
 
     return all_picks
 
@@ -221,7 +221,7 @@ async def scrape(url_: str) -> dict:
         browser, context = await make_browser(pw_)
         page = await context.new_page()
 
-        logging.info(f"Navigating → {url_}")
+        logger.info(f"Navigating → {url_}")
         await page.goto(url_, wait_until="domcontentloaded", timeout=60_000)
         await wait_for_intercepts(page, intercepted)
 
@@ -229,7 +229,7 @@ async def scrape(url_: str) -> dict:
             qp = intercepted["quickpicks"]
             all_picks = await fetch_all_quickpicks(context, qp["url"], qp["body"], qp["request_headers"])
             qp["body"]["picks"] = all_picks
-            logging.info(f"  Quickpicks complete: {len(all_picks)} total picks")
+            logger.info(f"  Quickpicks complete: {len(all_picks)} total picks")
 
         await browser.close()
 

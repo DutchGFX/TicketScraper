@@ -19,25 +19,34 @@ Requirements
 pip install playwright && playwright install chromium
 """
 
+import argparse
 import asyncio
 import logging
 import pickle
-import sys
 import time
 from pathlib import Path
 
 from speclistings.io import slugify
 from speclistings.scraping import scrape, TARGET_KEYS
 
-logging.basicConfig(level=logging.INFO, format="%(message)s")
-
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-if __name__ == "__main__":
-    url = sys.argv[1] if len(sys.argv) > 1 else (
-        "https://www.ticketmaster.com/wwe-monday-night-raw-boston-massachusetts-03-23-2026/event/0100635FC1A1BF4B"
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Scrape a Ticketmaster event page.")
+    parser.add_argument(
+        "url",
+        nargs="?",
+        default="https://www.ticketmaster.com/wwe-monday-night-raw-boston-massachusetts-03-23-2026/event/0100635FC1A1BF4B",
+        help="Ticketmaster event page URL",
     )
+    return parser.parse_args()
+
+
+if __name__ == "__main__":
+    args = parse_args()
+    url = args.url
 
     # actual scraping
     data = asyncio.run(scrape(url))
