@@ -116,6 +116,6 @@ if __name__ == "__main__":
     data_ = load_pickle(pkl_path_)
     picks_df_ = parse_ticketmaster_data(data_)
 
-    summary_df_ = build_section_summary_df(picks_df_)
     print_picks(picks_df_)
-    print_section_summary(summary_df_)
+    # summary_df_ = build_section_summary_df(picks_df_)
+    # print_section_summary(summary_df_)
