@@ -28,30 +28,6 @@ def get_quickpicks(intercepted_: dict) -> list | None:
     return r["body"].get("picks") if r else None
 
 
-def get_facets(intercepted_: dict) -> list | None:
-    """
-    Return the facets list from the section inventory response, or None.
-
-    Each entry represents one section/offer combination and includes:
-    section, count, available, inventoryTypes, offerTypes, offers[].
-
-    Parameters
-    ----------
-    intercepted_ : dict
-        The intercepted dict from the pickle.
-
-    Returns
-    -------
-    list or None
-        List of facet dicts, or None if not captured.
-    """
-    r = intercepted_.get("facets")
-    if not r:
-        return None
-    body = r["body"]
-    entries = body.get("facets", body) if isinstance(body, dict) else body
-    return entries if isinstance(entries, list) else None
-
 
 def get_price_range(intercepted_: dict) -> list | None:
     """

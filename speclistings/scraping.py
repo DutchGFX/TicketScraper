@@ -15,11 +15,12 @@ CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 QUICKPICKS_PAGE_SIZE = 40
 
-# ORDER MATTERS: totalpricerange before facets — its URL contains both keywords.
+# Resource types the browser should never load — we only need XHR/fetch/script/document.
+BLOCKED_RESOURCE_TYPES = {"image", "media", "font", "stylesheet", "other"}
+
 TARGET_ENDPOINTS = [
     ("totalpricerange", lambda u: "totalpricerange" in u and "by=offers" in u),
     ("quickpicks", lambda u: "quickpicks" in u),
-    ("facets", lambda u: "facets" in u and "compress=places" in u and "show=places" in u and "by=section" in u),
 ]
 TARGET_KEYS = {key for key, _ in TARGET_ENDPOINTS}
 
@@ -251,6 +252,16 @@ def classify_url(url: str) -> str | None:
     return None
 
 
+async def _block_resources(page: Page):
+    """Abort requests for resource types we don't need, reducing bandwidth."""
+    async def handle_route(route):
+        if route.request.resource_type in BLOCKED_RESOURCE_TYPES:
+            await route.abort()
+        else:
+            await route.continue_()
+    await page.route("**/*", handle_route)
+
+
 async def make_browser(pw, headless: bool = True) -> tuple[Browser, BrowserContext]:
     """
     Launch Chromium with a realistic context to reduce bot detection.
@@ -424,11 +435,13 @@ async def scrape_event(url: str) -> dict:
         intercepted is a dict keyed by endpoint name (quickpicks, facets,
         totalpricerange), each containing url, status, and body.
     """
+    logger.info(f'Starting scraping...')
     intercepted: dict[str, dict] = {}
 
     async with async_playwright() as pw:
         browser, context = await make_browser(pw)
         page = await context.new_page()
+        await _block_resources(page)
 
         logger.info(f"Navigating → {url}")
         await page.goto(url, wait_until="domcontentloaded", timeout=60_000)
