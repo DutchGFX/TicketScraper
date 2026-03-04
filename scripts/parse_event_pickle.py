@@ -33,7 +33,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from speclistings.io import load_pickle, pick_newest_pkl
+from speclistings.io import load_pickle, load_newest_pkl
 from speclistings.parsers import (parse_ticketmaster_data)
 
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
@@ -108,7 +108,7 @@ def print_section_summary(summary_df: pd.DataFrame):
 
 
 if __name__ == "__main__":
-    pkl_path_ = Path(sys.argv[1]) if len(sys.argv) > 1 else pick_newest_pkl()
+    pkl_path_ = Path(sys.argv[1]) if len(sys.argv) > 1 else load_newest_pkl("*event_*.pkl")
 
     data_ = load_pickle(pkl_path_)
     picks_df_ = parse_ticketmaster_data(data_)

@@ -254,11 +254,13 @@ def classify_url(url: str) -> str | None:
 
 async def _block_resources(page: Page):
     """Abort requests for resource types we don't need, reducing bandwidth."""
+
     async def handle_route(route):
         if route.request.resource_type in BLOCKED_RESOURCE_TYPES:
             await route.abort()
         else:
             await route.continue_()
+
     await page.route("**/*", handle_route)
 
 
@@ -415,37 +417,46 @@ async def fetch_all_quickpicks(context: BrowserContext, base_url: str, first_bod
     return all_picks
 
 
-async def scrape_event(url: str) -> dict:
+async def scrape_event(url: str, context: BrowserContext | None = None) -> dict:
     """
     Navigate to a Ticketmaster event page and collect all ticket inventory.
 
-    Intercepts three target XHR responses during page load, then paginates
-    through all quickpicks using in-page fetch() calls that reuse the browser's
-    session. The quickpicks body's picks[] is replaced with the full list.
+    Intercepts the quickpicks and totalpricerange XHR responses during page
+    load, then paginates through all quickpicks using the browser context to
+    reuse the session. The quickpicks body's picks[] is replaced with the full
+    list.
+
+    If context is provided it is reused and NOT closed, enabling multiple
+    events to be scraped in a single browser session. If None, a browser is
+    created and closed automatically.
 
     Parameters
     ----------
     url : str
         The Ticketmaster event page URL to scrape.
+    context : BrowserContext, optional
+        Existing browser context to reuse across calls.
 
     Returns
     -------
     dict
         Keys: url, scraped_at, intercepted.
-        intercepted is a dict keyed by endpoint name (quickpicks, facets,
-        totalpricerange), each containing url, status, and body.
     """
-    logger.info(f'Starting scraping...')
-    intercepted: dict[str, dict] = {}
+    _pw = None
+    _browser = None
+    if context is None:
+        _pw = await async_playwright().start()
+        _browser, context = await make_browser(_pw)
 
-    async with async_playwright() as pw:
-        browser, context = await make_browser(pw)
+    try:
+        intercepted: dict[str, dict] = {}
         page = await context.new_page()
         await _block_resources(page)
 
         logger.info(f"Navigating → {url}")
         await page.goto(url, wait_until="domcontentloaded", timeout=60_000)
         await wait_for_intercepts(page, intercepted)
+        await page.close()
 
         if "quickpicks" in intercepted:
             qp = intercepted["quickpicks"]
@@ -453,6 +464,10 @@ async def scrape_event(url: str) -> dict:
             qp["body"]["picks"] = all_picks
             logger.info(f"Quickpicks complete: {len(all_picks)} total picks")
 
-        await browser.close()
+        return {"url": url, "scraped_at": datetime.now(timezone.utc).isoformat(), "intercepted": intercepted}
 
-    return {"url": url, "scraped_at": datetime.now(timezone.utc).isoformat(), "intercepted": intercepted}
+    finally:
+        if _browser:
+            await _browser.close()
+        if _pw:
+            await _pw.stop()

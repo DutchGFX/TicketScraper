@@ -19,13 +19,13 @@ python scripts/parse_discover_pickle.py .cache/discover.pkl   # specific file
 
 import logging
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from speclistings.io import load_pickle, pick_newest_pkl
+from speclistings.io import load_pickle, load_newest_pkl
 from speclistings.parsers import parse_discover_data
 
 
@@ -43,7 +43,7 @@ def print_events(events_df: pd.DataFrame):
 
 
 if __name__ == "__main__":
-    pkl_path = Path(sys.argv[1]) if len(sys.argv) > 1 else pick_newest_pkl()
+    pkl_path = Path(sys.argv[1]) if len(sys.argv) > 1 else load_newest_pkl("discover_*.pkl")
 
     data = load_pickle(pkl_path)
     logging.info(f"Region: {data.get('region')}")

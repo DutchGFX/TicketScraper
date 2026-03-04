@@ -23,7 +23,6 @@ import argparse
 import asyncio
 import logging
 import pickle
-import time
 from pathlib import Path
 
 from speclistings.io import slugify
@@ -52,7 +51,7 @@ if __name__ == "__main__":
     data = asyncio.run(scrape_event(url))
 
     # save to file
-    out_path = CACHE_DIR / f"{slugify(url)}_{int(time.time())}.pkl"
+    out_path = CACHE_DIR / f"{slugify(url)}.pkl"
     with open(out_path, "wb") as fh:
         pickle.dump(data, fh)
 
