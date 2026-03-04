@@ -31,6 +31,10 @@ DISCOVERY_MAX_PAGE = (1000 - 1) // DISCOVERY_PAGE_SIZE
 DISCOVERY_RATE_LIMIT_DELAY = 0.25  # seconds between requests (5 req/s limit)
 
 
+class ForbiddenError(Exception):
+    """Raised when Ticketmaster returns 403, indicating bot detection."""
+
+
 async def _fetch_events_page(client: httpx.AsyncClient, page: int, params: dict) -> dict:
     """
     Fetch a single page from the Ticketmaster Discovery API.
@@ -71,92 +75,14 @@ def _build_params(api_key: str, postal_code, radius, start_datetime, end_datetim
     return params
 
 
-async def discover_events_api(
-        postal_code: str | None = None,
-        radius: int | None = None,
-        start_datetime: str | None = None,
-        end_datetime: str | None = None,
-        num_events: int = 1000,
-        size: int = DISCOVERY_PAGE_SIZE,
-        page: int | None = None,
-) -> dict:
-    """
-    Fetch US events from the Ticketmaster Discovery API (no browser needed).
-
-    Requires TICKETMASTER_API_KEY environment variable.
-
-    If page is given, fetches only that page. If page is None, fetches pages
-    until num_events is reached or the API's deep-paging limit is hit.
-
-    Parameters
-    ----------
-    postal_code : str, optional
-        Postal code to search near.
-    radius : int, optional
-        Search radius in miles around postal_code.
-    start_datetime : str, optional
-        Lower bound for event start time (ISO 8601).
-    end_datetime : str, optional
-        Upper bound for event start time (ISO 8601).
-    num_events : int
-        Maximum number of events to fetch (default 1000). Capped by API at 1000.
-    size : int
-        Events per page (max 200).
-    page : int, optional
-        Fetch a single page. None fetches pages up to num_events.
-
-    Returns
-    -------
-    dict
-        {"scraped_at": str, "total": int, "events": list}
-    """
-    api_key = os.environ.get("TICKETMASTER_API_KEY")
-    if not api_key:
-        raise ValueError("TICKETMASTER_API_KEY environment variable not set")
-
-    params = _build_params(api_key, postal_code, radius, start_datetime, end_datetime, size)
-    all_events = []
-    total_elements = 0
-
-    async with httpx.AsyncClient(timeout=30) as client:
-        if page is not None:
-            data = await _fetch_events_page(client, page, params)
-            all_events = data.get("_embedded", {}).get("events", [])
-            total_elements = data.get("page", {}).get("totalElements", 0)
-        else:
-            current_page = 0
-            while len(all_events) < num_events:
-                data = await _fetch_events_page(client, current_page, params)
-                events = data.get("_embedded", {}).get("events", [])
-                all_events.extend(events)
-
-                page_info = data.get("page", {})
-                total_elements = page_info.get("totalElements", 0)
-                total_pages = page_info.get("totalPages", 1)
-
-                logger.info(f"  Page {current_page + 1}/{total_pages}: {len(events)} events "
-                            f"(total so far: {len(all_events)}/{total_elements})")
-
-                current_page += 1
-                if current_page >= total_pages or current_page > DISCOVERY_MAX_PAGE:
-                    break
-
-                await asyncio.sleep(DISCOVERY_RATE_LIMIT_DELAY)
-
-    return {
-        "scraped_at": datetime.now(timezone.utc).isoformat(),
-        "total"     : total_elements,
-        "events"    : all_events[:num_events],
-    }
-
-
 async def discover_all_events(
         postal_code: str | None = None,
         radius: int | None = None,
         end_datetime: str | None = None,
+        max_events: int | None = None,
 ) -> dict:
     """
-    Fetch all US events by cursoring forward on startDateTime.
+    Fetch US events by cursoring forward on startDateTime.
 
     Repeatedly calls the Discovery API with sort=date,asc, advancing
     startDateTime to the last returned event's date after each batch.
@@ -172,6 +98,8 @@ async def discover_all_events(
         Search radius in miles around postal_code.
     end_datetime : str, optional
         Upper bound for event start time (ISO 8601).
+    max_events : int, optional
+        Stop once this many unique events have been collected. None fetches all.
     Returns
     -------
     dict
@@ -189,8 +117,7 @@ async def discover_all_events(
     async with httpx.AsyncClient(timeout=30) as client:
         while True:
             batch += 1
-            params = _build_params(api_key, postal_code, radius, start_datetime, end_datetime,
-                                   size=DISCOVERY_PAGE_SIZE)
+            params = _build_params(api_key, postal_code, radius, start_datetime, end_datetime, size=DISCOVERY_PAGE_SIZE)
             current_page = 0
             batch_events = []
 
@@ -216,18 +143,23 @@ async def discover_all_events(
             logger.info(f"  Batch {batch}: {len(batch_events)} fetched, {new} new "
                         f"(unique: {len(seen)}/{total_elements})")
 
+            if max_events is not None and len(seen) >= max_events:
+                break
+
             # If we didn't hit the cap, there are no more events
             if len(batch_events) < DISCOVERY_MAX_PAGE * DISCOVERY_PAGE_SIZE:
                 break
 
-            # Advance cursor to the last event's date
-            start_datetime = batch_events[-1]["dates"]["start"]["dateTime"]
+            # Advance cursor to the last event's date (some events lack dateTime, fall back to localDate)
+            for event in reversed(batch_events):
+                if start_datetime := event["dates"]["start"].get("dateTime"):
+                    break
             await asyncio.sleep(DISCOVERY_RATE_LIMIT_DELAY)
 
     return {
         "scraped_at"   : datetime.now(timezone.utc).isoformat(),
         "total_fetched": len(seen),
-        "events"       : list(seen.values()),
+        "events"       : list(seen.values())[:max_events],
     }
 
 
@@ -323,9 +255,15 @@ async def wait_for_intercepts(page: Page, intercepted: dict, timeout: float = 20
     async def handle_response(response: Response):
         if "json" not in response.headers.get("content-type", ""):
             return
-        key = classify_url(response.url)
-        if key is None:
+
+        if (key := classify_url(response.url)) is None:
             return
+
+        if response.status == 403:
+            logger.warning(f"[403] {key}: {response.url[:70]}")
+            intercepted["__blocked__"] = response.url
+            return
+
         try:
             body = await response.json()
             req_headers = await response.request.all_headers()
@@ -405,7 +343,8 @@ async def fetch_all_quickpicks(context: BrowserContext, base_url: str, first_bod
     total = first_body.get("total", 0)
     all_picks = list(first_body.get("picks", []))
     pages_needed = (total - len(all_picks) + QUICKPICKS_PAGE_SIZE - 1) // QUICKPICKS_PAGE_SIZE
-    logger.info(f"  Quickpicks: {len(all_picks)}/{total} — fetching {pages_needed} more page(s)")
+    if pages_needed > 0:
+        logger.info(f"  Quickpicks: {len(all_picks)}/{total} seat groups — fetching {pages_needed} more page(s)")
 
     for i in range(pages_needed):
         offset = (i + 1) * QUICKPICKS_PAGE_SIZE
@@ -451,18 +390,25 @@ async def scrape_event(url: str, context: BrowserContext | None = None) -> dict:
     try:
         intercepted: dict[str, dict] = {}
         page = await context.new_page()
-        await _block_resources(page)
+        try:
+            await _block_resources(page)
 
-        logger.info(f"Navigating → {url}")
-        await page.goto(url, wait_until="domcontentloaded", timeout=60_000)
-        await wait_for_intercepts(page, intercepted)
-        await page.close()
+            nav_response = await page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+            if nav_response and nav_response.status == 403:
+                raise ForbiddenError(f"403 on page navigation: {url}")
+
+            await wait_for_intercepts(page, intercepted)
+
+            if "__blocked__" in intercepted:
+                raise ForbiddenError(f"403 on intercepted API call: {intercepted['__blocked__']}")
+        finally:
+            await page.close()
 
         if "quickpicks" in intercepted:
             qp = intercepted["quickpicks"]
             all_picks = await fetch_all_quickpicks(context, qp["url"], qp["body"], qp["request_headers"])
             qp["body"]["picks"] = all_picks
-            logger.info(f"Quickpicks complete: {len(all_picks)} total picks")
+            logger.info(f"Quickpicks complete: {len(all_picks)} seat groups")
 
         return {"url": url, "scraped_at": datetime.now(timezone.utc).isoformat(), "intercepted": intercepted}
 
@@ -471,3 +417,73 @@ async def scrape_event(url: str, context: BrowserContext | None = None) -> dict:
             await _browser.close()
         if _pw:
             await _pw.stop()
+
+
+async def scrape_multiple_events(urls: list[str], max_retries: int = 3, headless: bool = True):
+    """
+    Scrape a list of Ticketmaster event pages, reusing a single browser session.
+
+    Processes URLs sequentially. On a 403 (bot detection) the current browser is
+    closed and a fresh one is spawned before retrying the blocked URL. On any
+    other error the URL is retried with the existing browser. A URL is abandoned
+    and mapped to None once it has failed max_retries times.
+
+    Parameters
+    ----------
+    urls : list[str]
+        Ticketmaster event page URLs to scrape.
+    max_retries : int
+        Maximum number of failures allowed per URL before giving up. Defaults to 3.
+    headless : bool
+        Whether to launch the browser in headless mode. Defaults to True.
+
+    Returns
+    -------
+    dict[str, dict | None]
+        Maps each URL to its scraped result dict, or None if all retries failed.
+    """
+    total = len(urls)
+    results: dict[str, dict | None] = {}
+    failures: dict[str, int] = {url: 0 for url in urls}
+
+    logger.info(f"Starting batch scrape: {total} URL(s)  max_retries={max_retries}")
+
+    async with async_playwright() as pw:
+        browser, context = await make_browser(pw, headless=headless)
+        logger.info("Browser launched.")
+
+        idx = 0
+        while idx < total:
+            url = urls[idx]
+            retry_str = f"  (retry {failures[url]}/{max_retries})" if failures[url] > 0 else ""
+            logger.info(f"[{idx + 1}/{total}] {url}{retry_str}")
+
+            try:
+                result = await scrape_event(url, context=context)
+                results[url] = result
+                idx += 1
+            except ForbiddenError:
+                failures[url] += 1
+                logger.warning(f"[{idx + 1}/{total}] 403 detected — respawning browser "
+                               f"(failure {failures[url]}/{max_retries})")
+                await browser.close()
+                browser, context = await make_browser(pw, headless=headless)
+
+                if failures[url] >= max_retries:
+                    logger.error(f"[{idx + 1}/{total}] Giving up after {failures[url]} blocked attempt(s): {url}")
+                    results[url] = None
+                    idx += 1
+            except Exception as exc:
+                failures[url] += 1
+                logger.warning(f"[{idx + 1}/{total}] Error (failure {failures[url]}/{max_retries}): {exc!r}")
+
+                if failures[url] >= max_retries:
+                    logger.error(f"[{idx + 1}/{total}] Giving up after {failures[url]} failed attempt(s): {url}")
+                    results[url] = None
+                    idx += 1
+
+        await browser.close()
+
+    succeeded = sum(1 for v in results.values() if v is not None)
+    logger.info(f"Batch complete: {succeeded}/{total} succeeded, {total - succeeded} failed.")
+    return results
