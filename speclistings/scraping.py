@@ -8,8 +8,11 @@ from pathlib import Path
 import httpx
 from playwright.async_api import Browser, BrowserContext, Page, Response, async_playwright
 
+logging.getLogger("httpx").setLevel(logging.WARNING)  # disable logging for HTTPX
+
 logger = logging.getLogger(__name__.split(".")[-1])
 
+# create the cache directory for local testing
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -196,14 +199,29 @@ async def _block_resources(page: Page):
     await page.route("**/*", handle_route)
 
 
+def _proxy_config() -> dict | None:
+    """Build a Playwright proxy dict from env vars, or None if not configured."""
+    server = os.environ.get("OXYLABS_PROXY_SERVER")
+    if not server:
+        return None
+    return {
+        "server"  : f"http://{server}",
+        "username": os.environ.get("OXYLABS_USERNAME", ""),
+        "password": os.environ.get("OXYLABS_PASSWORD", ""),
+    }
+
+
 async def make_browser(pw, headless: bool = True) -> tuple[Browser, BrowserContext]:
     """
     Launch Chromium with a realistic context to reduce bot detection.
 
+    Proxy is configured automatically via OXYLABS_PROXY_SERVER,
+    OXYLABS_USERNAME, and OXYLABS_PASSWORD environment variables if set.
+
     Parameters
     ----------
     pw : Playwright
-        The Playwright instance from async_playwright().__aenter__().\
+        The Playwright instance from async_playwright().__aenter__().
     headless : bool, default=True
         if True, will launch a headless browser
 
@@ -226,6 +244,7 @@ async def make_browser(pw, headless: bool = True) -> tuple[Browser, BrowserConte
         ),
         locale="en-US",
         timezone_id="America/New_York",
+        proxy=_proxy_config(),
     )
     await context.add_init_script("Object.defineProperty(navigator, 'webdriver', { get: () => undefined });")
     return browser, context
