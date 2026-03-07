@@ -307,12 +307,14 @@ async def wait_for_intercepts(page: Page, intercepted: dict, timeout: float = 20
             return
 
         try:
-            body = await response.json()
+            body = await asyncio.wait_for(response.json(), timeout=10.0)
             req_headers = await response.request.all_headers()
             intercepted[key] = {"url"            : response.url, "status": response.status, "body": body,
                                 "request_headers": req_headers}
             logger.info(f"[✓] {key:<20} {response.status}  {response.url[:70]}")
             check()
+        except asyncio.TimeoutError:
+            logger.warning(f"[!] body read timed out (proxy SSL interception?): {response.url[:60]}")
         except Exception as exc:
             logger.warning(f"[!] {response.url[:60]}: {exc}")
 
