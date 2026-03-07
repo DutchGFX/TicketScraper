@@ -21,7 +21,11 @@
 ## Environment Variables
 
 ```bash
-TICKETMASTER_API_KEY=  # Ticketmaster Discovery API key  
+TICKETMASTER_API_KEY=  # Ticketmaster Discovery API key
+
+PROXY_SERVER=          # Proxy host:port (e.g. gw.netnut.net:9000)
+PROXY_USERNAME=        # Proxy username
+PROXY_PASSWORD=        # Proxy password
 ```
 
 # Scripts

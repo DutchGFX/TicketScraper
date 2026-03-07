@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -139,11 +140,12 @@ async def discover_all_events(
 
                 await asyncio.sleep(DISCOVERY_RATE_LIMIT_DELAY)
 
-            new = sum(1 for e in batch_events if e["id"] not in seen)
-            for event in batch_events:
+            onsale = [e for e in batch_events if e.get("dates", {}).get("status", {}).get("code") == "onsale"]
+            new = sum(1 for e in onsale if e["id"] not in seen)
+            for event in onsale:
                 seen[event["id"]] = event
 
-            logger.info(f"  Batch {batch}: {len(batch_events)} fetched, {new} new "
+            logger.info(f"  Batch {batch}: {len(batch_events)} fetched, {len(onsale)} on sale, {new} new "
                         f"(unique: {len(seen)}/{total_elements})")
 
             if max_events is not None and len(seen) >= max_events:
@@ -201,22 +203,59 @@ async def _block_resources(page: Page):
 
 def _proxy_config() -> dict | None:
     """Build a Playwright proxy dict from env vars, or None if not configured."""
-    server = os.environ.get("OXYLABS_PROXY_SERVER")
+    server = os.environ.get("PROXY_SERVER")
     if not server:
         return None
     return {
         "server"  : f"http://{server}",
-        "username": os.environ.get("OXYLABS_USERNAME", ""),
-        "password": os.environ.get("OXYLABS_PASSWORD", ""),
+        "username": os.environ.get("PROXY_USERNAME", ""),
+        "password": os.environ.get("PROXY_PASSWORD", ""),
     }
+
+
+async def _launch_browser(pw, headless: bool = True) -> Browser:
+    """Launches a Chromium browser"""
+    t0 = time.perf_counter()
+    browser = await pw.chromium.launch(headless=headless, args=["--disable-blink-features=AutomationControlled"])
+    logger.info(f"Browser launched in {time.perf_counter() - t0:.2f}s")
+    return browser
+
+
+async def make_context(browser: Browser) -> BrowserContext:
+    """
+    Create an isolated browser context with realistic headers and optional proxy.
+
+    Proxy is configured automatically via PROXY_SERVER, PROXY_USERNAME, and
+    PROXY_PASSWORD environment variables if set.
+
+    Parameters
+    ----------
+    browser : Browser
+        The Playwright browser instance to create a context in.
+
+    Returns
+    -------
+    BrowserContext
+    """
+    context = await browser.new_context(
+        viewport={"width": 1280, "height": 900},  # type: ignore[arg-type]
+        user_agent=(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/122.0.0.0 Safari/537.36"
+        ),
+        locale="en-US",
+        timezone_id="America/New_York",
+        proxy=_proxy_config(),
+    )
+    await context.add_init_script("Object.defineProperty(navigator, 'webdriver', { get: () => undefined });")
+    return context
 
 
 async def make_browser(pw, headless: bool = True) -> tuple[Browser, BrowserContext]:
     """
-    Launch Chromium with a realistic context to reduce bot detection.
-
-    Proxy is configured automatically via OXYLABS_PROXY_SERVER,
-    OXYLABS_USERNAME, and OXYLABS_PASSWORD environment variables if set.
+    Launch Chromium and create one context. Convenience wrapper around
+    _launch_browser + make_context.
 
     Parameters
     ----------
@@ -228,25 +267,9 @@ async def make_browser(pw, headless: bool = True) -> tuple[Browser, BrowserConte
     Returns
     -------
     tuple[Browser, BrowserContext]
-        The launched browser and configured context.
     """
-    browser = await pw.chromium.launch(
-        headless=headless,
-        args=["--disable-blink-features=AutomationControlled"],
-    )
-
-    context = await browser.new_context(
-        viewport={"width": 1280, "height": 900},
-        user_agent=(
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/122.0.0.0 Safari/537.36"
-        ),
-        locale="en-US",
-        timezone_id="America/New_York",
-        proxy=_proxy_config(),
-    )
-    await context.add_init_script("Object.defineProperty(navigator, 'webdriver', { get: () => undefined });")
+    browser = await _launch_browser(pw, headless)
+    context = await make_context(browser)
     return browser, context
 
 
