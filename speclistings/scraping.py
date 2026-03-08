@@ -24,7 +24,7 @@ BLOCKED_RESOURCE_TYPES = {"image", "media", "font", "stylesheet", "other"}
 
 TARGET_ENDPOINTS = [
     ("totalpricerange", lambda u: "totalpricerange" in u and "by=offers" in u),
-    ("quickpicks", lambda u: "quickpicks" in u),
+    ("quickpicks", lambda u: "/quickpicks" in u.split("?")[0]),
 ]
 TARGET_KEYS = {key for key, _ in TARGET_ENDPOINTS}
 
@@ -206,8 +206,9 @@ def _proxy_config() -> dict | None:
     server = os.environ.get("PROXY_SERVER")
     if not server:
         return None
+    scheme = os.environ.get("PROXY_SCHEME", "http")
     return {
-        "server"  : f"http://{server}",
+        "server"  : f"{scheme}://{server}",
         "username": os.environ.get("PROXY_USERNAME", ""),
         "password": os.environ.get("PROXY_PASSWORD", ""),
     }
@@ -216,7 +217,11 @@ def _proxy_config() -> dict | None:
 async def _launch_browser(pw, headless: bool = True) -> Browser:
     """Launches a Chromium browser"""
     t0 = time.perf_counter()
-    browser = await pw.chromium.launch(headless=headless, args=["--disable-blink-features=AutomationControlled"])
+    args = ["--disable-blink-features=AutomationControlled"]
+    if not os.environ.get("PROXY_CA_CERT"):
+        # Fall back to ignoring cert errors when no trusted CA cert is configured
+        args.append("--ignore-certificate-errors")
+    browser = await pw.chromium.launch(headless=headless, args=args)
     logger.info(f"Browser launched in {time.perf_counter() - t0:.2f}s")
     return browser
 
@@ -247,6 +252,12 @@ async def make_context(browser: Browser) -> BrowserContext:
         locale="en-US",
         timezone_id="America/New_York",
         proxy=_proxy_config(),
+        ignore_https_errors=True,
+        extra_http_headers={
+            "sec-ch-ua": '"Google Chrome";v="122", "Not(A:Brand";v="24", "Chromium";v="122"',
+            "sec-ch-ua-mobile": "?0",
+            "sec-ch-ua-platform": '"macOS"',
+        },
     )
     await context.add_init_script("Object.defineProperty(navigator, 'webdriver', { get: () => undefined });")
     return context
@@ -311,7 +322,7 @@ async def wait_for_intercepts(page: Page, intercepted: dict, timeout: float = 20
             req_headers = await response.request.all_headers()
             intercepted[key] = {"url"            : response.url, "status": response.status, "body": body,
                                 "request_headers": req_headers}
-            logger.info(f"[✓] {key:<20} {response.status}  {response.url[:70]}")
+            logger.debug(f"[✓] {key:<20} {response.status}  {response.url[:70]}")
             check()
         except asyncio.TimeoutError:
             logger.warning(f"[!] body read timed out (proxy SSL interception?): {response.url[:60]}")
@@ -322,7 +333,7 @@ async def wait_for_intercepts(page: Page, intercepted: dict, timeout: float = 20
 
     try:
         await asyncio.wait_for(all_received.wait(), timeout=timeout)
-        logger.info("All intercepts received.")
+        logger.debug("All intercepts received.")
     except asyncio.TimeoutError:
         missing = TARGET_KEYS - intercepted.keys()
         logger.warning(f"Timeout — missing: {missing}")
@@ -388,14 +399,14 @@ async def fetch_all_quickpicks(context: BrowserContext, base_url: str, first_bod
     all_picks = list(first_body.get("picks", []))
     pages_needed = (total - len(all_picks) + QUICKPICKS_PAGE_SIZE - 1) // QUICKPICKS_PAGE_SIZE
     if pages_needed > 0:
-        logger.info(f"  Quickpicks: {len(all_picks)}/{total} seat groups — fetching {pages_needed} more page(s)")
+        logger.debug(f"  Quickpicks: {len(all_picks)}/{total} seat groups — fetching {pages_needed} more page(s)")
 
     for i in range(pages_needed):
         offset = (i + 1) * QUICKPICKS_PAGE_SIZE
         body = await fetch_quickpicks_page(context, base_url, offset, request_headers)
         picks = body.get("picks", [])
         all_picks.extend(picks)
-        logger.info(f"[+] offset={offset}  got {len(picks)}  total so far={len(all_picks)}")
+        logger.debug(f"[+] offset={offset}  got {len(picks)}  total so far={len(all_picks)}")
 
     return all_picks
 
@@ -452,7 +463,7 @@ async def scrape_event(url: str, context: BrowserContext | None = None) -> dict:
             qp = intercepted["quickpicks"]
             all_picks = await fetch_all_quickpicks(context, qp["url"], qp["body"], qp["request_headers"])
             qp["body"]["picks"] = all_picks
-            logger.info(f"Quickpicks complete: {len(all_picks)} seat groups")
+            logger.info(f"Quickpicks complete: {len(all_picks)} seat groups  [{url}]")
 
         return {"url": url, "scraped_at": datetime.now(timezone.utc).isoformat(), "intercepted": intercepted}
 

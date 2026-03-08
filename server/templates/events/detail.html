@@ -1,0 +1,37 @@
+{% extends 'base.html' %}
+
+{% block content %}
+<div class="mb-4">
+    <a href="{{ url_for('events.index') }}" class="text-muted small">&larr; All Events</a>
+</div>
+
+<h1 class="fw-bold mb-1">{{ event.name }}</h1>
+<p class="text-muted mb-4 font-monospace small">{{ event.id }}</p>
+
+<form method="POST">
+    <div class="card tile p-4" style="max-width: 480px;">
+        <table class="table table-sm mb-4">
+            <tbody>
+                <tr><th class="text-muted fw-normal" style="width:140px">Date</th>
+                    <td>{{ event.event_date.strftime('%b %#d, %Y') if event.event_date else '—' }}</td></tr>
+                <tr><th class="text-muted fw-normal">Status</th>
+                    <td>{{ event.status or '—' }}</td></tr>
+                <tr><th class="text-muted fw-normal">Scraped At</th>
+                    <td>{{ event.scraped_at.strftime('%b %#d, %Y %H:%M') if event.scraped_at else 'Never' }}</td></tr>
+                {% if event.url %}
+                <tr><th class="text-muted fw-normal">TM Link</th>
+                    <td><a href="{{ event.url }}" target="_blank">View &rarr;</a></td></tr>
+                {% endif %}
+            </tbody>
+        </table>
+
+        <div class="form-check form-switch mb-4">
+            <input class="form-check-input" type="checkbox" role="switch" id="scrape_tickets"
+                   name="scrape_tickets" {% if event.scrape_tickets %}checked{% endif %}>
+            <label class="form-check-label" for="scrape_tickets">Scrape tickets for this event</label>
+        </div>
+
+        <button type="submit" class="btn btn-primary">Save</button>
+    </div>
+</form>
+{% endblock %}

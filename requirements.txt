@@ -1,5 +1,8 @@
 click
 Flask
+Flask-SQLAlchemy
+Flask-Migrate
+psycopg2-binary
 httpx
 pandas
 PyYAML

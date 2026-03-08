@@ -38,18 +38,48 @@ PROXY_PASSWORD=        # Proxy password
 - **`parse_discover_pickle.py`** — Parse and display a discovery pickle as a DataFrame.
 - **`parse_event_pickle.py`** — Parse and display a scraped event pickle as a ticket inventory DataFrame.
 
-# TODO
+# Flask App
 
-- Find a proxy
-- Improve speed of scraping
-    - I had Claude try a few things but I haven't had any success
+## Running the Server
 
-## Future
+```bash
+flask --app server run
+```
 
-- Once scraping is working with proxies, I will setup a Postgres database or a Mongo instance so we can
-  store the inventory and link it to events (very easy in pgsql)
-    - Mongo is probably a bit easier since it's unstructured, but Postgres
-      easily integrates with Heroku
-- I will draw up a diagram on Draw.IO how I envision this all working,
-  then we'll need to implement everything
-    - I think we can tag-team the implementation
+For development with auto-reload:
+```bash
+flask --app server run --debug
+```
+
+## Environment Variables
+
+Add to your `.env`:
+```bash
+DATABASE_URL=postgresql://localhost/speclistings
+SECRET_KEY=your-secret-key
+```
+
+## Database Setup (PostgreSQL)
+
+Create the database:
+```bash
+createdb speclistings
+```
+
+Initialize migrations (first time only):
+```bash
+flask --app server db init
+flask --app server db migrate -m "initial"
+flask --app server db upgrade
+```
+
+Apply migrations after model changes:
+```bash
+flask --app server db migrate -m "describe your change"
+flask --app server db upgrade
+```
+
+Downgrade if needed:
+```bash
+flask --app server db downgrade
+```
