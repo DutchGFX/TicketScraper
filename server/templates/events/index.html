@@ -29,11 +29,12 @@
                 <td>{{ event.event_date.strftime('%Y-%m-%d') if event.event_date else '—' }}</td>
                 <td>{{ event.status or '—' }}</td>
                 <td>
-                    {% if event.scrape_tickets %}
-                    <span class="badge bg-success">Enabled</span>
-                    {% else %}
-                    <span class="badge bg-secondary">Disabled</span>
-                    {% endif %}
+                    <span class="badge scrape-toggle {% if event.scrape_tickets %}bg-success{% else %}bg-secondary{% endif %}"
+                          role="button"
+                          data-event-id="{{ event.id }}"
+                          style="cursor:pointer">
+                        {% if event.scrape_tickets %}Enabled{% else %}Disabled{% endif %}
+                    </span>
                 </td>
                 <td>{{ event.scraped_at.strftime('%Y-%m-%d %H:%M') if event.scraped_at else '—' }}</td>
             </tr>
@@ -46,6 +47,19 @@
     $('#events-table').DataTable({
         order: [[3, 'desc'], [1, 'asc']],
         pageLength: 100,
+    });
+
+    document.addEventListener('click', function (e) {
+        const badge = e.target.closest('.scrape-toggle');
+        if (!badge) return;
+        const eventId = badge.dataset.eventId;
+        fetch(`/api/events/${eventId}/toggle-scrape`, { method: 'POST' })
+            .then(r => r.json())
+            .then(data => {
+                badge.classList.toggle('bg-success', data.scrape_tickets);
+                badge.classList.toggle('bg-secondary', !data.scrape_tickets);
+                badge.textContent = data.scrape_tickets ? 'Enabled' : 'Disabled';
+            });
     });
 </script>
 {% endblock %}
