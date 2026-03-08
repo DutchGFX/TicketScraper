@@ -284,7 +284,7 @@ async def make_browser(pw, headless: bool = True) -> tuple[Browser, BrowserConte
     return browser, context
 
 
-async def wait_for_intercepts(page: Page, intercepted: dict, timeout: float = 20.0):
+async def wait_for_intercepts(page: Page, intercepted: dict, timeout: float = 30.0):
     """
     Attach a response listener and wait until all TARGET_KEYS are captured.
 
@@ -340,6 +340,45 @@ async def wait_for_intercepts(page: Page, intercepted: dict, timeout: float = 20
         await page.wait_for_timeout(3_000)
 
 
+def _extract_event_id(url: str) -> str | None:
+    """Extract the hex event ID from a Ticketmaster event page URL."""
+    m = re.search(r"/event/([A-Z0-9]+)", url, re.IGNORECASE)
+    return m.group(1) if m else None
+
+
+async def _try_quickpicks_direct(context: BrowserContext, page_url: str, cached_qp: dict) -> dict | None:
+    """
+    Attempt to fetch quickpicks for a new event without navigating the browser.
+
+    Swaps the event ID from page_url into the cached quickpicks URL and replays
+    the cached session headers. Returns a qp intercept dict on success, or None
+    if the request fails (caller should fall back to a full browser load).
+    """
+    event_id = _extract_event_id(page_url)
+    if not event_id:
+        logger.debug(f"Direct attempt skipped — could not extract event ID from {page_url}")
+        return None
+
+    qp_url = re.sub(r"/event/[A-Z0-9]+", f"/event/{event_id}", cached_qp["url"], flags=re.IGNORECASE)
+    headers = {k: v for k, v in cached_qp["request_headers"].items() if not k.startswith(":")}
+
+    response = await context.request.get(qp_url, headers=headers, timeout=120_000)
+    if response.status != 200:
+        logger.debug(f"Direct quickpicks returned HTTP {response.status} for {page_url}")
+        return None
+
+    try:
+        body = await response.json()
+    except Exception:
+        return None
+
+    if "picks" not in body and "total" not in body:
+        logger.debug(f"Direct quickpicks body missing expected keys for {page_url}")
+        return None
+
+    return {"url": qp_url, "status": response.status, "body": body, "request_headers": cached_qp["request_headers"]}
+
+
 async def fetch_quickpicks_page(context: BrowserContext, base_url: str, offset: int, request_headers: dict) -> dict:
     """
     Fetch one page of quickpicks via Playwright's API request context.
@@ -369,8 +408,13 @@ async def fetch_quickpicks_page(context: BrowserContext, base_url: str, offset: 
     # Replay the original request headers, filtering out HTTP/2 pseudo-headers
     # (e.g. :authority, :method) which are invalid in outgoing requests.
     headers = {k: v for k, v in request_headers.items() if not k.startswith(":")}
-    response = await context.request.get(url, headers=headers)
-    body = await response.json()
+    response = await context.request.get(url, headers=headers, timeout=120_000)
+    try:
+        body = await response.json()
+    except Exception as exc:
+        text = await response.text()
+        logger.warning(f"quickpicks page offset={offset} bad JSON (status={response.status}): {exc!r}; body={text[:200]!r}")
+        return {}
     return body
 
 
@@ -411,7 +455,7 @@ async def fetch_all_quickpicks(context: BrowserContext, base_url: str, first_bod
     return all_picks
 
 
-async def scrape_event(url: str, context: BrowserContext | None = None) -> dict:
+async def scrape_event(url: str, context: BrowserContext | None = None, cached_qp: dict | None = None) -> dict:
     """
     Navigate to a Ticketmaster event page and collect all ticket inventory.
 
@@ -424,12 +468,21 @@ async def scrape_event(url: str, context: BrowserContext | None = None) -> dict:
     events to be scraped in a single browser session. If None, a browser is
     created and closed automatically.
 
+    If cached_qp is provided (a dict populated by a previous call), a direct
+    API request is attempted first to skip the full browser page load. On
+    success cached_qp is updated with the latest session headers; on failure
+    the scrape falls back to a full browser load automatically.
+
     Parameters
     ----------
     url : str
         The Ticketmaster event page URL to scrape.
     context : BrowserContext, optional
         Existing browser context to reuse across calls.
+    cached_qp : dict, optional
+        Mutable dict carrying the most recent quickpicks intercept state
+        (keys: url, request_headers). Updated in-place after each successful
+        intercept so the next call can attempt the direct path.
 
     Returns
     -------
@@ -444,6 +497,19 @@ async def scrape_event(url: str, context: BrowserContext | None = None) -> dict:
 
     try:
         intercepted: dict[str, dict] = {}
+
+        # --- Fast path: skip browser navigation if we have cached session headers ---
+        if cached_qp:
+            qp = await _try_quickpicks_direct(context, url, cached_qp)
+            if qp is not None:
+                all_picks = await fetch_all_quickpicks(context, qp["url"], qp["body"], qp["request_headers"])
+                qp["body"]["picks"] = all_picks
+                intercepted["quickpicks"] = qp
+                logger.info(f"Quickpicks complete (direct): {len(all_picks)} seat groups  [{url}]")
+                return {"url": url, "scraped_at": datetime.now(timezone.utc).isoformat(), "intercepted": intercepted}
+            logger.debug(f"Direct attempt failed — falling back to browser for {url}")
+
+        # --- Slow path: full browser page load + XHR interception ---
         page = await context.new_page()
         try:
             await _block_resources(page)
@@ -464,6 +530,11 @@ async def scrape_event(url: str, context: BrowserContext | None = None) -> dict:
             all_picks = await fetch_all_quickpicks(context, qp["url"], qp["body"], qp["request_headers"])
             qp["body"]["picks"] = all_picks
             logger.info(f"Quickpicks complete: {len(all_picks)} seat groups  [{url}]")
+            # Update cached state for the next event's direct attempt
+            if cached_qp is not None:
+                cached_qp.update({"url": qp["url"], "request_headers": qp["request_headers"]})
+        else:
+            logger.warning(f"No quickpicks intercepted (missing: {TARGET_KEYS - intercepted.keys()})  [{url}]")
 
         return {"url": url, "scraped_at": datetime.now(timezone.utc).isoformat(), "intercepted": intercepted}
 

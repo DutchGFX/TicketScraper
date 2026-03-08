@@ -78,6 +78,7 @@ class ScrapingPool:
 
     async def _worker(self, slot_id: int) -> None:
         context = await make_context(self._browser)
+        cached_qp: dict = {}
         logger.info(f"[slot {slot_id}] Ready.")
 
         try:
@@ -92,7 +93,7 @@ class ScrapingPool:
                 logger.info(f"[slot {slot_id}] {url}{retry_str}")
 
                 try:
-                    result = await scrape_event(url, context=context)
+                    result = await scrape_event(url, context=context, cached_qp=cached_qp)
                     self._failures.pop(url, None)
                     if self.result_handler:
                         await self.result_handler.handle(url, result)
@@ -102,6 +103,7 @@ class ScrapingPool:
                     logger.warning(f"[slot {slot_id}] 403 — replacing context (failure {n}/{self.max_retries})")
                     await context.close()
                     context = await make_context(self._browser)
+                    cached_qp.clear()  # session is dead; next event must do a full browser load
                     if n < self.max_retries:
                         await self._queue.put(url)
                     else:
