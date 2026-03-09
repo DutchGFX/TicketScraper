@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from flask import Blueprint, jsonify, request
 
 from .. import db
@@ -8,8 +10,21 @@ api_bp = Blueprint("api", __name__)
 
 @api_bp.route("/events")
 def events():
-    events = Event.query.order_by(Event.event_date.asc()).all()
-    return jsonify([e.to_dict() for e in events])
+    events_ = Event.query.order_by(Event.event_date.asc()).all()
+    return jsonify([e.to_dict() for e in events_])
+
+
+@api_bp.route("/events/scrape-urls")
+def scrape_urls():
+    rows = (
+        Event.query
+        .filter_by(scrape_tickets=True)
+        .filter(Event.url.like("https://www.ticketmaster.com/%"))
+        .order_by(Event.event_date.asc())
+        .with_entities(Event.url)
+        .all()
+    )
+    return jsonify([r.url for r in rows])
 
 
 @api_bp.route("/events/<string:event_id>")
@@ -19,7 +34,20 @@ def event(event_id):
 
 @api_bp.route("/events/<string:event_id>/toggle-scrape", methods=["POST"])
 def toggle_scrape(event_id):
-    event = db.get_or_404(Event, event_id)
-    event.scrape_tickets = not event.scrape_tickets
+    event_ = db.get_or_404(Event, event_id)
+    event_.scrape_tickets = not event_.scrape_tickets
     db.session.commit()
-    return jsonify({"scrape_tickets": event.scrape_tickets})
+    return jsonify({"scrape_tickets": event_.scrape_tickets})
+
+
+@api_bp.route("/events/scrape-result", methods=["POST"])
+def scrape_result():
+    data = request.get_json(force=True)
+    url = data.get("url")
+    event = Event.query.filter_by(url=url).first_or_404(description=f"No event with url={url}")
+    event.last_scrape_status = data.get("status")
+    event.last_seat_count = data.get("seat_count")
+    raw_ts = data.get("scraped_at")
+    event.scraped_at = datetime.fromisoformat(raw_ts) if raw_ts else None
+    db.session.commit()
+    return jsonify({"ok": True})

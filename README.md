@@ -57,6 +57,7 @@ Add to your `.env`:
 ```bash
 DATABASE_URL=postgresql://localhost/speclistings
 SECRET_KEY=your-secret-key
+FLASK_API_URL=http://127.0.0.1:5000   # URL scrapers POST results to (default: http://127.0.0.1:5000)
 ```
 
 ## Database Setup (PostgreSQL)

@@ -17,8 +17,10 @@ python scripts/pool_scrape_events_from_discover.py --pickle --num-events 50 --fi
 import argparse
 import asyncio
 import logging
+import os
 from pathlib import Path
 
+import httpx
 import pandas as pd
 from dotenv import load_dotenv
 
@@ -27,22 +29,20 @@ load_dotenv()
 from speclistings.io import load_pickle, load_newest_pkl
 from speclistings.parsers import parse_discover_data
 from speclistings.pool import ScrapingPool
-from speclistings.results import FileResultHandler
-from server import create_app
-from server.models import Event
+from speclistings.results import DBResultHandler
 
-CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
+DEFAULT_API_URL = os.getenv("FLASK_API_URL", "http://127.0.0.1:5000")
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-8s %(name)s  %(message)s")
+logging.basicConfig(level=logging.DEBUG, format="%(asctime)s %(levelname)-8s %(name)s  %(message)s")
+logging.getLogger().setLevel(logging.DEBUG)  # override if basicConfig was a no-op due to prior imports
 logger = logging.getLogger(__name__)
 
 
-def load_urls_from_db() -> list[str]:
-    app = create_app()
-    with app.app_context():
-        events = Event.query.filter_by(scrape_tickets=True).order_by(Event.event_date.asc()).all()
-        urls = [e.url for e in events if e.url]
-    logger.info(f"Loaded {len(urls)} event(s) from DB (scrape_tickets=True)")
+def load_urls_from_api() -> list[str]:
+    r = httpx.get(f"{DEFAULT_API_URL}/api/events/scrape-urls", timeout=10)
+    r.raise_for_status()
+    urls = r.json()
+    logger.info(f"Loaded {len(urls)} event(s) from API (scrape_tickets=True)")
     return urls
 
 
@@ -72,13 +72,12 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
 
     parser.add_argument("--pickle", nargs="?", const=True, default=False, metavar="PATH",
-                        help="Load from pickle instead of DB. Optionally specify path; defaults to newest discover_*.pkl")
+                        help="Load from file instead of DB. Optionally specify path; defaults to newest discover_*.pkl")
     parser.add_argument("--num-events", "-n", type=int, default=None, help="Max events to scrape (pickle mode only)")
     parser.add_argument("--filter", default=None, help="Case-insensitive substring filter on title (pickle mode only)")
-    parser.add_argument("--random", action="store_true", help="Pick events at random instead of first N (pickle mode only)")
-
+    parser.add_argument("--random", action="store_true", help="Pick random events instead of first N (file mode only)")
     parser.add_argument("--slots", type=int, default=5, help="Number of concurrent browser contexts")
-    parser.add_argument("--max-retries", type=int, default=3, help="Max retries per URL")
+    parser.add_argument("--max-retries", type=int, default=5, help="Max retries per URL")
     parser.add_argument("--headed", action="store_true", help="Run browser in headed mode")
     return parser.parse_args()
 
@@ -90,15 +89,16 @@ async def main() -> None:
         pkl_path = Path(args.pickle) if isinstance(args.pickle, str) else None
         urls = load_urls_from_pickle(pkl_path, args.num_events, args.filter, args.random)
     else:
-        urls = load_urls_from_db()
+        urls = load_urls_from_api()
 
     logger.info(f"Scraping {len(urls)} event(s) across {args.slots} slot(s)")
+    logger.info(f"Posting results to {DEFAULT_API_URL}")
 
     async with ScrapingPool(
             num_slots=args.slots,
             max_retries=args.max_retries,
             headless=not args.headed,
-            result_handler=FileResultHandler(CACHE_DIR),
+            result_handler=DBResultHandler(DEFAULT_API_URL),
     ) as pool:
         for url in urls:
             await pool.enqueue(url)

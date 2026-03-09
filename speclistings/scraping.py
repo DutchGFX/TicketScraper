@@ -362,10 +362,19 @@ async def _try_quickpicks_direct(context: BrowserContext, page_url: str, cached_
     qp_url = re.sub(r"/event/[A-Z0-9]+", f"/event/{event_id}", cached_qp["url"], flags=re.IGNORECASE)
     headers = {k: v for k, v in cached_qp["request_headers"].items() if not k.startswith(":")}
 
-    response = await context.request.get(qp_url, headers=headers, timeout=120_000)
+    try:
+        t0 = time.perf_counter()
+        response = await context.request.get(qp_url, headers=headers, timeout=120_000)
+        elapsed = time.perf_counter() - t0
+    except Exception as exc:
+        logger.debug(f"Direct quickpicks connection error after {time.perf_counter() - t0:.1f}s: {exc!s}  [{page_url}]")
+        raise
+
     if response.status != 200:
-        logger.debug(f"Direct quickpicks returned HTTP {response.status} for {page_url}")
+        logger.debug(f"Direct quickpicks HTTP {response.status} in {elapsed:.1f}s  [{page_url}]")
         return None
+
+    logger.debug(f"Direct quickpicks HTTP {response.status} in {elapsed:.1f}s  [{page_url}]")
 
     try:
         body = await response.json()
@@ -408,7 +417,13 @@ async def fetch_quickpicks_page(context: BrowserContext, base_url: str, offset: 
     # Replay the original request headers, filtering out HTTP/2 pseudo-headers
     # (e.g. :authority, :method) which are invalid in outgoing requests.
     headers = {k: v for k, v in request_headers.items() if not k.startswith(":")}
-    response = await context.request.get(url, headers=headers, timeout=120_000)
+    try:
+        t0 = time.perf_counter()
+        response = await context.request.get(url, headers=headers, timeout=120_000)
+        logger.debug(f"pagination offset={offset} HTTP {response.status} in {time.perf_counter() - t0:.1f}s")
+    except Exception as exc:
+        logger.warning(f"quickpicks page offset={offset} connection error after {time.perf_counter() - t0:.1f}s: {exc!s}")
+        return {}
     try:
         body = await response.json()
     except Exception as exc:
@@ -500,25 +515,30 @@ async def scrape_event(url: str, context: BrowserContext | None = None, cached_q
 
         # --- Fast path: skip browser navigation if we have cached session headers ---
         if cached_qp:
+            t0 = time.perf_counter()
             qp = await _try_quickpicks_direct(context, url, cached_qp)
             if qp is not None:
                 all_picks = await fetch_all_quickpicks(context, qp["url"], qp["body"], qp["request_headers"])
                 qp["body"]["picks"] = all_picks
                 intercepted["quickpicks"] = qp
-                logger.info(f"Quickpicks complete (direct): {len(all_picks)} seat groups  [{url}]")
+                logger.info(f"Quickpicks complete (direct): {len(all_picks)} seat groups  [{url}]  ({time.perf_counter() - t0:.1f}s)")
                 return {"url": url, "scraped_at": datetime.now(timezone.utc).isoformat(), "intercepted": intercepted}
-            logger.debug(f"Direct attempt failed — falling back to browser for {url}")
+            logger.debug(f"Direct attempt failed in {time.perf_counter() - t0:.1f}s — falling back to browser for {url}")
 
         # --- Slow path: full browser page load + XHR interception ---
         page = await context.new_page()
         try:
             await _block_resources(page)
 
+            t0 = time.perf_counter()
             nav_response = await page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+            logger.debug(f"page.goto completed in {time.perf_counter() - t0:.1f}s  status={nav_response.status if nav_response else 'none'}  [{url}]")
             if nav_response and nav_response.status == 403:
                 raise ForbiddenError(f"403 on page navigation: {url}")
 
+            t1 = time.perf_counter()
             await wait_for_intercepts(page, intercepted)
+            logger.debug(f"wait_for_intercepts completed in {time.perf_counter() - t1:.1f}s  got={list(intercepted.keys())}  [{url}]")
 
             if "__blocked__" in intercepted:
                 raise ForbiddenError(f"403 on intercepted API call: {intercepted['__blocked__']}")

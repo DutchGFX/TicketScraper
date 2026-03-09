@@ -1,8 +1,12 @@
 import asyncio
 import logging
 import pickle
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
+
+import httpx
 
 from speclistings.io import slugify
 
@@ -29,10 +33,30 @@ class FileResultHandler:
 
 
 class DBResultHandler:
-    """Writes scraped results to a database. Not yet implemented."""
+    """Updates the Event row via HTTP POST to the local Flask API."""
+
+    def __init__(self, base_url: str = "http://127.0.0.1:5000"):
+        self.base_url = base_url.rstrip("/")
 
     async def handle(self, url: str, result: dict) -> None:
-        raise NotImplementedError("DBResultHandler is not yet configured.")
+        intercepted = result.get("intercepted", {})
+        qp = intercepted.get("quickpicks", {})
+        picks = qp.get("body", {}).get("picks", []) if qp else []
+
+        status = "ok" if "quickpicks" in intercepted else "no_quickpicks"
+        seat_count = len(picks) if "quickpicks" in intercepted else 0
+        scraped_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+
+        payload = {"url": url, "status": status, "seat_count": seat_count, "scraped_at": scraped_at}
+        api_url = f"{self.base_url}/api/events/scrape-result"
+
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                r = await client.post(api_url, json=payload)
+                r.raise_for_status()
+            logger.info(f"DB updated: {status}, {seat_count} seat groups  [{url}]")
+        except Exception as exc:
+            logger.error(f"DBResultHandler: failed to update {url}: {exc}")
 
 
 class CompositeResultHandler:

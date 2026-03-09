@@ -12,13 +12,15 @@
 </div>
 
 <div class="table-responsive">
-    <table id="events-table" class="table table-hover table-striped align-middle">
+    <table id="events-table" class="table table-hover table-striped align-middle" style="visibility:hidden">
         <thead>
             <tr>
                 <th>Event</th>
                 <th>Date</th>
                 <th>Status</th>
                 <th>Scraping</th>
+                <th>Last Scrape</th>
+                <th>Seat Groups</th>
                 <th>Scraped At</th>
             </tr>
         </thead>
@@ -36,6 +38,16 @@
                         {% if event.scrape_tickets %}Enabled{% else %}Disabled{% endif %}
                     </span>
                 </td>
+                <td>
+                    {% if event.last_scrape_status == 'ok' %}
+                    <span class="badge bg-success">ok</span>
+                    {% elif event.last_scrape_status == 'no_quickpicks' %}
+                    <span class="badge bg-warning text-dark">no quickpicks</span>
+                    {% elif event.last_scrape_status %}
+                    <span class="badge bg-danger">{{ event.last_scrape_status }}</span>
+                    {% else %}—{% endif %}
+                </td>
+                <td>{{ event.last_seat_count if event.last_seat_count is not none else '—' }}</td>
                 <td>{{ event.scraped_at.strftime('%Y-%m-%d %H:%M') if event.scraped_at else '—' }}</td>
             </tr>
             {% endfor %}
@@ -47,6 +59,10 @@
     $('#events-table').DataTable({
         order: [[3, 'desc'], [1, 'asc']],
         pageLength: 100,
+        columnDefs: [{ targets: 0, width: '30%' }],
+        initComplete: function () {
+            $('#events-table').css('visibility', 'visible');
+        },
     });
 
     document.addEventListener('click', function (e) {

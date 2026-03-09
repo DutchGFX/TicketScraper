@@ -112,8 +112,10 @@ class ScrapingPool:
 
                 except Exception as exc:
                     self._failures[url] = n = self._failures.get(url, 0) + 1
-                    first_line = str(exc).splitlines()[0]
-                    logger.warning(f"[slot {slot_id}] Error (failure {n}/{self.max_retries}): {first_line}")
+                    logger.warning(
+                        f"[slot {slot_id}] Error (failure {n}/{self.max_retries}): {exc!s}\n"
+                        f"  url={url}"
+                    )
                     if n < self.max_retries:
                         await self._queue.put(url)
                     else:
