@@ -18,9 +18,10 @@ import argparse
 import asyncio
 import logging
 import os
+import time
 from pathlib import Path
 
-import httpx
+import requests
 import pandas as pd
 from dotenv import load_dotenv
 
@@ -35,11 +36,16 @@ DEFAULT_API_URL = os.getenv("FLASK_API_URL", "http://127.0.0.1:5000")
 
 logging.basicConfig(level=logging.DEBUG, format="%(asctime)s %(levelname)-8s %(name)s  %(message)s")
 logging.getLogger().setLevel(logging.DEBUG)  # override if basicConfig was a no-op due to prior imports
+
+_log_path = Path(__file__).parent.parent / "logs" / "pool_scrape.log"
+_log_path.parent.mkdir(exist_ok=True)
+logging.root.addHandler(logging.FileHandler(_log_path, encoding="utf-8"))
+
 logger = logging.getLogger(__name__)
 
 
 def load_urls_from_api() -> list[str]:
-    r = httpx.get(f"{DEFAULT_API_URL}/api/events/scrape-urls", timeout=10)
+    r = requests.get(f"{DEFAULT_API_URL}/api/events/scrape-urls", timeout=10)
     r.raise_for_status()
     urls = r.json()
     logger.info(f"Loaded {len(urls)} event(s) from API (scrape_tickets=True)")
@@ -76,7 +82,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--num-events", "-n", type=int, default=None, help="Max events to scrape (pickle mode only)")
     parser.add_argument("--filter", default=None, help="Case-insensitive substring filter on title (pickle mode only)")
     parser.add_argument("--random", action="store_true", help="Pick random events instead of first N (file mode only)")
-    parser.add_argument("--slots", type=int, default=5, help="Number of concurrent browser contexts")
+    parser.add_argument("--slots", type=int, default=10, help="Number of concurrent browser contexts")
     parser.add_argument("--max-retries", type=int, default=5, help="Max retries per URL")
     parser.add_argument("--headed", action="store_true", help="Run browser in headed mode")
     return parser.parse_args()
@@ -94,6 +100,7 @@ async def main() -> None:
     logger.info(f"Scraping {len(urls)} event(s) across {args.slots} slot(s)")
     logger.info(f"Posting results to {DEFAULT_API_URL}")
 
+    start = time.perf_counter()
     async with ScrapingPool(
             num_slots=args.slots,
             max_retries=args.max_retries,
@@ -103,6 +110,10 @@ async def main() -> None:
         for url in urls:
             await pool.enqueue(url)
         await pool.join()
+    elapsed = time.perf_counter() - start
+
+    logger.info(f"\nDone — {len(urls)} events in {int(elapsed // 60)}m {int(elapsed % 60)}s "
+                f"({elapsed / len(urls):.1f} s/event)")
 
 
 if __name__ == "__main__":

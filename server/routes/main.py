@@ -8,4 +8,5 @@ main_bp = Blueprint("main", __name__)
 @main_bp.route("/")
 def index():
     total = Event.query.count()
-    return render_template("index.html", total=total)
+    scraping = Event.query.filter_by(scrape_tickets=True).count()
+    return render_template("index.html", total=total, scraping=scraping)

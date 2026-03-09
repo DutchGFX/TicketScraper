@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
-import httpx
+import requests
 
 from speclistings.io import slugify
 
@@ -51,9 +51,8 @@ class DBResultHandler:
         api_url = f"{self.base_url}/api/events/scrape-result"
 
         try:
-            async with httpx.AsyncClient(timeout=10) as client:
-                r = await client.post(api_url, json=payload)
-                r.raise_for_status()
+            r = requests.post(api_url, json=payload, timeout=10)
+            r.raise_for_status()
             logger.info(f"DB updated: {status}, {seat_count} seat groups  [{url}]")
         except Exception as exc:
             logger.error(f"DBResultHandler: failed to update {url}: {exc}")

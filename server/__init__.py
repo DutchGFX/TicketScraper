@@ -1,8 +1,11 @@
 import os
+from zoneinfo import ZoneInfo
 
 from flask import Flask
 from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate
+
+_ET = ZoneInfo("America/New_York")
 
 db = SQLAlchemy()
 migrate = Migrate()
