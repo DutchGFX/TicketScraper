@@ -422,7 +422,7 @@ async def fetch_quickpicks_page(context: BrowserContext, base_url: str, offset: 
         response = await context.request.get(url, headers=headers, timeout=120_000)
         logger.debug(f"pagination offset={offset} HTTP {response.status} in {time.perf_counter() - t0:.1f}s")
     except Exception as exc:
-        logger.warning(f"quickpicks page offset={offset} connection error after {time.perf_counter() - t0:.1f}s: {exc!s}")
+        logger.warning(f"quickpicks page offset={offset} connection error after {time.perf_counter() - t0:.1f}s: {str(exc).splitlines()[0]}")
         return {}
     try:
         body = await response.json()
@@ -521,6 +521,8 @@ async def scrape_event(url: str, context: BrowserContext | None = None, cached_q
                 all_picks = await fetch_all_quickpicks(context, qp["url"], qp["body"], qp["request_headers"])
                 qp["body"]["picks"] = all_picks
                 intercepted["quickpicks"] = qp
+                if "totalpricerange" in cached_qp:
+                    intercepted["totalpricerange"] = cached_qp["totalpricerange"]
                 logger.info(f"Quickpicks complete (direct): {len(all_picks)} seat groups  [{url}]  ({time.perf_counter() - t0:.1f}s)")
                 return {"url": url, "scraped_at": datetime.now(timezone.utc).isoformat(), "intercepted": intercepted}
             logger.debug(f"Direct attempt failed in {time.perf_counter() - t0:.1f}s — falling back to browser for {url}")
@@ -553,6 +555,8 @@ async def scrape_event(url: str, context: BrowserContext | None = None, cached_q
             # Update cached state for the next event's direct attempt
             if cached_qp is not None:
                 cached_qp.update({"url": qp["url"], "request_headers": qp["request_headers"]})
+                if "totalpricerange" in intercepted:
+                    cached_qp["totalpricerange"] = intercepted["totalpricerange"]
         else:
             logger.warning(f"No quickpicks intercepted (missing: {TARGET_KEYS - intercepted.keys()})  [{url}]")
 

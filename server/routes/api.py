@@ -40,6 +40,16 @@ def toggle_scrape(event_id):
     return jsonify({"scrape_tickets": event_.scrape_tickets})
 
 
+@api_bp.route("/events/bulk-enable-scrape", methods=["POST"])
+def bulk_enable_scrape():
+    data = request.get_json(force=True)
+    event_ids = data.get("event_ids", [])
+    enabled = data.get("scrape_tickets")
+    Event.query.filter(Event.id.in_(event_ids)).update({"scrape_tickets": enabled}, synchronize_session=False)
+    db.session.commit()
+    return jsonify({"updated": len(event_ids), "scrape_tickets": enabled})
+
+
 @api_bp.route("/events/scrape-result", methods=["POST"])
 def scrape_result():
     data = request.get_json(force=True)

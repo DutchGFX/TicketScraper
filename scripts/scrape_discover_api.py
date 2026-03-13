@@ -83,6 +83,10 @@ def upsert_events(events: list[dict]) -> tuple[int, int]:
         url        = raw.get("url")
         event_date = _parse_event_date(raw)
         status     = raw.get("dates", {}).get("status", {}).get("code")
+        clf        = (raw.get("classifications") or [{}])[0]
+        segment    = clf.get("segment", {}).get("name")
+        genre      = clf.get("genre", {}).get("name")
+        subgenre   = clf.get("subGenre", {}).get("name")
 
         if event_id in existing:
             event            = existing[event_id]
@@ -90,10 +94,14 @@ def upsert_events(events: list[dict]) -> tuple[int, int]:
             event.url        = url
             event.event_date = event_date
             event.status     = status
+            event.segment    = segment
+            event.genre      = genre
+            event.subgenre   = subgenre
             updated += 1
         else:
             db.session.add(Event(
                 id=event_id, name=name, url=url, event_date=event_date, status=status,
+                segment=segment, genre=genre, subgenre=subgenre,
             ))
             inserted += 1
 

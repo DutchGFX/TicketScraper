@@ -19,6 +19,9 @@ class Event(db.Model):
     scraped_at = db.Column(db.DateTime)
     last_scrape_status = db.Column(db.String)  # "ok", "no_quickpicks", "blocked", "error"
     last_seat_count = db.Column(db.Integer)
+    segment = db.Column(db.String)   # e.g. "Sports"
+    genre = db.Column(db.String)     # e.g. "Basketball"
+    subgenre = db.Column(db.String)  # e.g. "NBA"
     created_at = db.Column(db.DateTime, default=_utcnow)
     updated_at = db.Column(db.DateTime, default=_utcnow, onupdate=_utcnow)
 

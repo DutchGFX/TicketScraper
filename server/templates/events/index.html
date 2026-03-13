@@ -9,10 +9,15 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-4">
     <h1 class="fw-bold mb-0">Events</h1>
+    <div class="d-flex gap-2">
+        <button class="btn btn-sm btn-success" onclick="bulkSetScrape(true)">Enable All Filtered</button>
+        <button class="btn btn-sm btn-secondary" onclick="bulkSetScrape(false)">Disable All Filtered</button>
+    </div>
 </div>
 
+
 <div class="table-responsive">
-    <table id="events-table" class="table table-hover table-striped align-middle" style="visibility:hidden">
+    <table id="events-table" class="table table-hover table-striped align-middle table-sm" style="visibility:hidden;font-size:0.85rem">
         <thead>
             <tr>
                 <th>Event</th>
@@ -22,6 +27,9 @@
                 <th>Last Scrape</th>
                 <th>Seat Groups</th>
                 <th>Scraped At</th>
+                <th>segment</th>
+                <th>genre</th>
+                <th>subgenre</th>
             </tr>
         </thead>
         <tbody>
@@ -49,6 +57,9 @@
                 </td>
                 <td>{{ event.last_seat_count if event.last_seat_count is not none else '—' }}</td>
                 <td>{{ event.scraped_at.strftime('%Y-%m-%d %H:%M') if event.scraped_at else '—' }}</td>
+                <td>{{ event.segment or '' }}</td>
+                <td>{{ event.genre or '' }}</td>
+                <td>{{ event.subgenre or '' }}</td>
             </tr>
             {% endfor %}
         </tbody>
@@ -56,14 +67,43 @@
 </div>
 
 <script>
-    $('#events-table').DataTable({
+    const table = $('#events-table').DataTable({
         order: [[3, 'desc'], [1, 'asc']],
         pageLength: 100,
         columnDefs: [{ targets: 0, width: '30%' }],
         initComplete: function () {
+            this.api().columns([7, 8, 9]).every(function () {
+                const col = this;
+                const title = $(col.header()).text().trim();
+                const select = $('<select class="form-select form-select-sm mt-1"><option value="">All</option></select>')
+                    .on('click', function (e) { e.stopPropagation(); })
+                    .on('change', function () { col.search(this.value, false, false).draw(); });
+                col.data().unique().sort().each(function (d) {
+                    if (d) select.append('<option>' + d + '</option>');
+                });
+                $(col.header()).html(title).append(select);
+            });
             $('#events-table').css('visibility', 'visible');
         },
     });
+
+    function bulkSetScrape(enabled) {
+        const dt = table;
+        const ids = dt.rows({ search: 'applied' }).nodes().toArray()
+            .map(row => row.querySelector('.scrape-toggle').dataset.eventId);
+        fetch('/api/events/bulk-enable-scrape', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ event_ids: ids, scrape_tickets: enabled }),
+        }).then(r => r.json()).then(() => {
+            table.rows({ search: 'applied' }).nodes().toArray().forEach(row => {
+                const badge = row.querySelector('.scrape-toggle');
+                badge.classList.toggle('bg-success', enabled);
+                badge.classList.toggle('bg-secondary', !enabled);
+                badge.textContent = enabled ? 'Enabled' : 'Disabled';
+            });
+        });
+    }
 
     document.addEventListener('click', function (e) {
         const badge = e.target.closest('.scrape-toggle');
