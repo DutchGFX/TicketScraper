@@ -5,7 +5,7 @@ from flask import Blueprint, jsonify, request
 import json
 
 from .. import db
-from ..models import Event, ScraperCache
+from ..models import Event, ScraperCache, TMOffer
 
 api_bp = Blueprint("api", __name__)
 
@@ -76,7 +76,23 @@ def scrape_result():
     event = Event.query.filter_by(url=url).first_or_404(description=f"No event with url={url}")
     event.last_scrape_status = data.get("status")
     event.last_seat_count = data.get("seat_count")
-    raw_ts = data.get("scraped_at")
-    event.scraped_at = datetime.fromisoformat(raw_ts) if raw_ts else None
+    event.scraped_at = datetime.fromisoformat(raw_ts) if (raw_ts := data.get("scraped_at")) else None
+
+    if (offers := data.get("offers")) is not None:
+        TMOffer.query.filter_by(event_id=event.id).delete()
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        for o in offers:
+            db.session.add(TMOffer(
+                event_id=event.id,
+                section=o.get("section"),
+                row=o.get("row"),
+                offer_id=o.get("offer_id"),
+                seats=o.get("seats"),
+                num_seats=o.get("num_seats"),
+                inv_type=o.get("inv_type"),
+                price=o.get("price"),
+                last_seen_at=now,
+            ))
+
     db.session.commit()
     return jsonify({"ok": True})

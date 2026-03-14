@@ -6,14 +6,37 @@
 </div>
 
 <div class="row g-3 mb-4">
+
+    {# ── Events summary ── #}
     <div class="col-6 col-md-3">
         <a href="{{ url_for('events.index') }}" class="text-decoration-none">
-            <div class="card tile text-center p-3">
-                <div class="fs-1 fw-bold text-primary">{{ total }}</div>
-                <div class="text-muted small">Total Events</div>
-                <div class="text-muted small">{{ scraping }} scraping</div>
+            <div class="card tile h-100">
+                <div class="card-body text-center">
+                    <div class="fs-1 fw-bold text-primary">{{ total }}</div>
+                    <div class="card-title text-muted small mb-0">Total Events</div>
+                    <div class="text-muted small">{{ scraping }} scraping</div>
+                </div>
             </div>
         </a>
     </div>
+
+    {# ── Scrape status breakdown ── #}
+    <div class="col-6 col-md-3">
+        <div class="card tile h-100">
+            <div class="card-body">
+                <h6 class="card-title text-muted">Scrape Status</h6>
+                {% set colors = {"ok": "success", "pending": "secondary", "no_quickpicks": "warning", "blocked": "danger", "error": "danger"} %}
+                {% for status, count in status_counts.most_common() %}
+                <div class="d-flex justify-content-between mb-1">
+                    <span class="badge bg-{{ colors.get(status, 'secondary') }}">{{ status }}</span>
+                    <span class="small">{{ count }}</span>
+                </div>
+                {% else %}
+                <div class="text-muted small">No data</div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+
 </div>
 {% endblock %}

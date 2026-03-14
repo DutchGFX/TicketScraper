@@ -19,9 +19,9 @@ class Event(db.Model):
     scraped_at = db.Column(db.DateTime)
     last_scrape_status = db.Column(db.String)  # "ok", "no_quickpicks", "blocked", "error"
     last_seat_count = db.Column(db.Integer)
-    segment = db.Column(db.String)   # e.g. "Sports"
-    genre = db.Column(db.String)     # e.g. "Basketball"
-    subgenre = db.Column(db.String)  # e.g. "NBA"
+    segment = db.Column(db.String)      # e.g. "Sports"
+    genre = db.Column(db.String)        # e.g. "Basketball"
+    subgenre = db.Column(db.String)     # e.g. "NBA"
     created_at = db.Column(db.DateTime, default=_utcnow)
     updated_at = db.Column(db.DateTime, default=_utcnow, onupdate=_utcnow)
 
@@ -40,6 +40,23 @@ class Event(db.Model):
 
     def __repr__(self):
         return f"<Event {self.id} {self.name!r}>"
+
+
+class TMOffer(db.Model):
+    __tablename__ = "tm_offers"
+
+    id = db.Column(db.Integer, primary_key=True)
+    event_id = db.Column(db.String, db.ForeignKey("events.id"), nullable=False)
+    section = db.Column(db.String)
+    row = db.Column(db.String)
+    offer_id = db.Column(db.String)
+    seats = db.Column(db.String)           # comma-joined seat labels
+    num_seats = db.Column(db.Integer)      # seats in this group
+    inv_type = db.Column(db.String)        # "primary" / "resale"
+    price = db.Column(db.Numeric(10, 2))   # null if totalpricerange not captured
+    last_seen_at = db.Column(db.DateTime)
+
+    __table_args__ = (db.UniqueConstraint("event_id", "section", "row", "offer_id"),)
 
 
 class ScraperCache(db.Model):

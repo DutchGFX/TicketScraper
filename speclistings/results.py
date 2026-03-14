@@ -8,10 +8,35 @@ from typing import Protocol
 import httpx
 
 from speclistings.io import slugify
+from speclistings.parsers import get_quickpicks, get_price_range, build_price_df
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
+
+
+def _build_offers(intercepted: dict) -> list[dict]:
+    picks = get_quickpicks(intercepted) or []
+    price_range = get_price_range(intercepted)
+    price_df = build_price_df(price_range) if price_range else None
+
+    offers = []
+    for pick in picks:
+        section, row, inv_type = pick.get("section"), pick.get("row"), pick.get("type")
+        for og in pick.get("offerGroups", []):
+            oid = (og.get("offers") or [""])[0]
+            seat_list = og.get("seats") or []
+            price = None
+            if price_df is not None and not price_df.empty:
+                match = price_df.loc[price_df["offer_id"] == oid, "price"]
+                price = None if match.empty else match.iloc[0]
+                price = None if price != price else float(price)  # NaN → None
+            offers.append({
+                "section": section, "row": row, "offer_id": oid,
+                "seats": ", ".join(seat_list), "num_seats": len(seat_list),
+                "inv_type": inv_type, "price": price,
+            })
+    return offers
 
 
 class ResultHandler(Protocol):
@@ -64,27 +89,29 @@ class DBResultHandler:
         if self._client is None:
             self._client = httpx.AsyncClient(timeout=10)
         intercepted = result.get("intercepted", {})
-        qp = intercepted.get("quickpicks", {})
-        picks = qp.get("body", {}).get("picks", []) if qp else []
 
         if failure_reason := result.get("failure_reason"):
             status = failure_reason
             seat_count = 0
+            offers = None
         elif "quickpicks" in intercepted:
+            offers = _build_offers(intercepted)
             status = "ok"
-            seat_count = len(picks)
+            seat_count = len(get_quickpicks(intercepted) or [])  # picks = seat groups
         else:
             status = "no_quickpicks"
             seat_count = 0
-        scraped_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+            offers = None
 
-        payload = {"url": url, "status": status, "seat_count": seat_count, "scraped_at": scraped_at}
-        api_url = f"{self.base_url}/api/events/scrape-result"
+        scraped_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+        payload = {"url": url, "status": status, "seat_count": seat_count,
+                   "scraped_at": scraped_at, "offers": offers}
 
         try:
-            r = await self._client.post(api_url, json=payload)
+            r = await self._client.post(f"{self.base_url}/api/events/scrape-result", json=payload)
             r.raise_for_status()
-            logger.info(f"DB updated: {status}, {seat_count} seat groups  [{url}]")
+            offer_str = f", {len(offers)} offer rows" if offers else ""
+            logger.info(f"DB updated: {status}, {seat_count} seat groups{offer_str}  [{url}]")
         except Exception as exc:
             logger.error(f"DBResultHandler: failed to update {url}: {exc}")
 
