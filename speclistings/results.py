@@ -1,12 +1,11 @@
 import asyncio
 import logging
 import pickle
-import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
-import requests
+import httpx
 
 from speclistings.io import slugify
 
@@ -37,21 +36,31 @@ class DBResultHandler:
 
     def __init__(self, base_url: str = "http://127.0.0.1:5000"):
         self.base_url = base_url.rstrip("/")
+        self._client: httpx.AsyncClient | None = None
 
     async def handle(self, url: str, result: dict) -> None:
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=10)
         intercepted = result.get("intercepted", {})
         qp = intercepted.get("quickpicks", {})
         picks = qp.get("body", {}).get("picks", []) if qp else []
 
-        status = "ok" if "quickpicks" in intercepted else "no_quickpicks"
-        seat_count = len(picks) if "quickpicks" in intercepted else 0
+        if failure_reason := result.get("failure_reason"):
+            status = failure_reason
+            seat_count = 0
+        elif "quickpicks" in intercepted:
+            status = "ok"
+            seat_count = len(picks)
+        else:
+            status = "no_quickpicks"
+            seat_count = 0
         scraped_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
 
         payload = {"url": url, "status": status, "seat_count": seat_count, "scraped_at": scraped_at}
         api_url = f"{self.base_url}/api/events/scrape-result"
 
         try:
-            r = requests.post(api_url, json=payload, timeout=10)
+            r = await self._client.post(api_url, json=payload)
             r.raise_for_status()
             logger.info(f"DB updated: {status}, {seat_count} seat groups  [{url}]")
         except Exception as exc:

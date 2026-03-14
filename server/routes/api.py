@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
 from flask import Blueprint, jsonify, request
 
@@ -20,6 +20,7 @@ def scrape_urls():
         Event.query
         .filter_by(scrape_tickets=True)
         .filter(Event.url.like("https://www.ticketmaster.com/%"))
+        .filter(Event.event_date >= datetime.now(timezone.utc).replace(tzinfo=None))
         .order_by(Event.event_date.asc())
         .with_entities(Event.url)
         .all()

@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from flask import Blueprint, render_template, redirect, url_for, request, flash
 
 from .. import db
@@ -8,7 +10,7 @@ events_bp = Blueprint("events", __name__)
 
 @events_bp.route("/")
 def index():
-    events = Event.query.order_by(Event.scrape_tickets.desc(), Event.event_date.asc()).all()
+    events = Event.query.filter(Event.event_date >= datetime.utcnow()).order_by(Event.scrape_tickets.desc(), Event.event_date.asc()).all()
     return render_template("events/index.html", events=events)
 
 

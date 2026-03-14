@@ -72,7 +72,11 @@ def upsert_events(events: list[dict]) -> tuple[int, int]:
     """
     inserted = updated = 0
     incoming_ids = [raw["id"] for raw in events if raw.get("id")]
-    existing = {e.id: e for e in Event.query.filter(Event.id.in_(incoming_ids)).all()}
+    existing = {}
+    for i in range(0, len(incoming_ids), 999):
+        chunk = incoming_ids[i:i + 999]
+        for e in Event.query.filter(Event.id.in_(chunk)).all():
+            existing[e.id] = e
 
     for raw in events:
         event_id = raw.get("id")

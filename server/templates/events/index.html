@@ -51,8 +51,12 @@
                     <span class="badge bg-success">ok</span>
                     {% elif event.last_scrape_status == 'no_quickpicks' %}
                     <span class="badge bg-warning text-dark">no quickpicks</span>
+                    {% elif event.last_scrape_status == 'blocked' %}
+                    <span class="badge bg-danger">blocked</span>
+                    {% elif event.last_scrape_status == 'error' %}
+                    <span class="badge bg-danger">error</span>
                     {% elif event.last_scrape_status %}
-                    <span class="badge bg-danger">{{ event.last_scrape_status }}</span>
+                    <span class="badge bg-secondary">{{ event.last_scrape_status }}</span>
                     {% else %}—{% endif %}
                 </td>
                 <td>{{ event.last_seat_count if event.last_seat_count is not none else '—' }}</td>

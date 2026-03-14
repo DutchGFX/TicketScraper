@@ -1,6 +1,7 @@
 import asyncio
 import logging
-from playwright.async_api import async_playwright, Browser, BrowserContext
+from math import ceil
+from playwright.async_api import async_playwright, Browser
 
 from speclistings.results import ResultHandler
 from speclistings.scraping import _launch_browser, make_context, scrape_event, ForbiddenError
@@ -37,12 +38,14 @@ class ScrapingPool:
 
     def __init__(
             self,
-            num_slots: int = 5,
+            slots: int = 5,
+            browsers: int = 1,
             max_retries: int = 3,
             headless: bool = True,
             result_handler: ResultHandler | None = None,
     ):
-        self.num_slots = num_slots
+        self.slots = slots
+        self.browsers = browsers
         self.max_retries = max_retries
         self.headless = headless
         self.result_handler = result_handler
@@ -50,21 +53,26 @@ class ScrapingPool:
         self._queue: asyncio.Queue[str | None] = asyncio.Queue()
         self._failures: dict[str, int] = {}
         self._pw = None
-        self._browser: Browser | None = None
+        self._browsers: list[Browser] = []
         self._worker_tasks: list[asyncio.Task] = []
+
+    def _browser_for_slot(self, slot_id: int) -> Browser:
+        slots_per_browser = ceil(self.slots / self.browsers)
+        return self._browsers[slot_id // slots_per_browser]
 
     async def __aenter__(self):
         self._pw = await async_playwright().start()
-        self._browser = await _launch_browser(self._pw, self.headless)
-        self._worker_tasks = [asyncio.create_task(self._worker(i)) for i in range(self.num_slots)]
-        logger.info(f"Pool started: {self.num_slots} slot(s)")
+        self._browsers = [await _launch_browser(self._pw, self.headless) for _ in range(self.browsers)]
+        self._worker_tasks = [asyncio.create_task(self._worker(i)) for i in range(self.slots)]
+        logger.info(f"Pool started: {self.slots} slot(s) across {self.browsers} browser(s)")
         return self
 
     async def __aexit__(self, *_):
-        for _ in range(self.num_slots):
+        for _ in range(self.slots):
             await self._queue.put(None)     # sentinel — tells each worker to stop
         await asyncio.gather(*self._worker_tasks)
-        await self._browser.close()
+        for browser in self._browsers:
+            await browser.close()
         await self._pw.stop()
         logger.info("Pool stopped.")
 
@@ -77,7 +85,7 @@ class ScrapingPool:
         await self._queue.join()
 
     async def _worker(self, slot_id: int) -> None:
-        context = await make_context(self._browser)
+        context = await make_context(self._browser_for_slot(slot_id))
         cached_qp: dict = {}
         logger.info(f"[slot {slot_id}] Ready.")
 
@@ -102,13 +110,15 @@ class ScrapingPool:
                     self._failures[url] = n = self._failures.get(url, 0) + 1
                     logger.warning(f"[slot {slot_id}] 403 — replacing context (failure {n}/{self.max_retries})")
                     await context.close()
-                    context = await make_context(self._browser)
+                    context = await make_context(self._browser_for_slot(slot_id))
                     cached_qp.clear()  # session is dead; next event must do a full browser load
                     if n < self.max_retries:
                         await self._queue.put(url)
                     else:
                         logger.error(f"[slot {slot_id}] Giving up after {n} blocked attempt(s): {url}")
                         self._failures.pop(url, None)
+                        if self.result_handler:
+                            await self.result_handler.handle(url, {"intercepted": {}, "failure_reason": "blocked"})
 
                 except Exception as exc:
                     self._failures[url] = n = self._failures.get(url, 0) + 1
@@ -121,6 +131,8 @@ class ScrapingPool:
                     else:
                         logger.error(f"[slot {slot_id}] Giving up after {n} failed attempt(s): {url}")
                         self._failures.pop(url, None)
+                        if self.result_handler:
+                            await self.result_handler.handle(url, {"intercepted": {}, "failure_reason": "error"})
 
                 finally:
                     self._queue.task_done()

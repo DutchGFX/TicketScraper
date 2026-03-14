@@ -41,6 +41,8 @@ _log_path = Path(__file__).parent.parent / "logs" / "pool_scrape.log"
 _log_path.parent.mkdir(exist_ok=True)
 logging.root.addHandler(logging.FileHandler(_log_path, encoding="utf-8"))
 logging.getLogger("urllib3").setLevel(logging.WARNING)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 logger = logging.getLogger(__name__)
 
@@ -80,10 +82,11 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument("--pickle", nargs="?", const=True, default=False, metavar="PATH",
                         help="Load from file instead of DB. Optionally specify path; defaults to newest discover_*.pkl")
-    parser.add_argument("--num-events", "-n", type=int, default=None, help="Max events to scrape (pickle mode only)")
+    parser.add_argument("--num-events", "-n", type=int, default=None, help="Max events to scrape")
     parser.add_argument("--filter", default=None, help="Case-insensitive substring filter on title (pickle mode only)")
     parser.add_argument("--random", action="store_true", help="Pick random events instead of first N (file mode only)")
     parser.add_argument("--slots", type=int, default=10, help="Number of concurrent browser contexts")
+    parser.add_argument("--browsers", type=int, default=1, help="Number of browser processes to distribute slots across")
     parser.add_argument("--max-retries", type=int, default=5, help="Max retries per URL")
     parser.add_argument("--headed", action="store_true", help="Run browser in headed mode")
     return parser.parse_args()
@@ -97,13 +100,16 @@ async def main() -> None:
         urls = load_urls_from_pickle(pkl_path, args.num_events, args.filter, args.random)
     else:
         urls = load_urls_from_api()
+        if args.num_events:
+            urls = urls[:args.num_events]
 
     logger.info(f"Scraping {len(urls)} event(s) across {args.slots} slot(s)")
     logger.info(f"Posting results to {DEFAULT_API_URL}")
 
     start = time.perf_counter()
     async with ScrapingPool(
-            num_slots=args.slots,
+            slots=args.slots,
+            browsers=args.browsers,
             max_retries=args.max_retries,
             headless=not args.headed,
             result_handler=DBResultHandler(DEFAULT_API_URL),
