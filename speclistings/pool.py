@@ -55,6 +55,7 @@ class ScrapingPool:
         self._pw = None
         self._browsers: list[Browser] = []
         self._worker_tasks: list[asyncio.Task] = []
+        self._initial_session: dict = {}
 
     def _browser_for_slot(self, slot_id: int) -> Browser:
         slots_per_browser = ceil(self.slots / self.browsers)
@@ -63,6 +64,10 @@ class ScrapingPool:
     async def __aenter__(self):
         self._pw = await async_playwright().start()
         self._browsers = [await _launch_browser(self._pw, self.headless) for _ in range(self.browsers)]
+        if self.result_handler and hasattr(self.result_handler, "load_session"):
+            self._initial_session = await self.result_handler.load_session() or {}
+            if self._initial_session:
+                logger.info("Loaded session cache from DB.")
         self._worker_tasks = [asyncio.create_task(self._worker(i)) for i in range(self.slots)]
         logger.info(f"Pool started: {self.slots} slot(s) across {self.browsers} browser(s)")
         return self
@@ -86,7 +91,7 @@ class ScrapingPool:
 
     async def _worker(self, slot_id: int) -> None:
         context = await make_context(self._browser_for_slot(slot_id))
-        cached_qp: dict = {}
+        cached_qp: dict = dict(self._initial_session)
         logger.info(f"[slot {slot_id}] Ready.")
 
         try:
@@ -103,6 +108,9 @@ class ScrapingPool:
                 try:
                     result = await scrape_event(url, context=context, cached_qp=cached_qp)
                     self._failures.pop(url, None)
+                    if result.get("intercepted", {}).get("_session_refreshed") and \
+                            self.result_handler and hasattr(self.result_handler, "save_session"):
+                        await self.result_handler.save_session(cached_qp)
                     if self.result_handler:
                         await self.result_handler.handle(url, result)
 

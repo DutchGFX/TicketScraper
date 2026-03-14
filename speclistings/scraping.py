@@ -557,6 +557,7 @@ async def scrape_event(url: str, context: BrowserContext | None = None, cached_q
                 cached_qp.update({"url": qp["url"], "request_headers": qp["request_headers"]})
                 if "totalpricerange" in intercepted:
                     cached_qp["totalpricerange"] = intercepted["totalpricerange"]
+                intercepted["_session_refreshed"] = True
         else:
             logger.warning(f"No quickpicks intercepted (missing: {TARGET_KEYS - intercepted.keys()})  [{url}]")
 

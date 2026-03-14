@@ -40,3 +40,11 @@ class Event(db.Model):
 
     def __repr__(self):
         return f"<Event {self.id} {self.name!r}>"
+
+
+class ScraperCache(db.Model):
+    __tablename__ = "scraper_cache"
+
+    key = db.Column(db.String, primary_key=True)
+    value = db.Column(db.Text, nullable=False)  # JSON
+    updated_at = db.Column(db.DateTime, default=_utcnow, onupdate=_utcnow)

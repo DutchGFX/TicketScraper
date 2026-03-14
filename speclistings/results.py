@@ -38,6 +38,28 @@ class DBResultHandler:
         self.base_url = base_url.rstrip("/")
         self._client: httpx.AsyncClient | None = None
 
+    async def _client_(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=10)
+        return self._client
+
+    async def load_session(self) -> dict | None:
+        try:
+            r = await (await self._client_()).get(f"{self.base_url}/api/cache/quickpicks_session")
+            r.raise_for_status()
+            return r.json()
+        except Exception as exc:
+            logger.warning(f"Could not load session cache: {exc}")
+            return None
+
+    async def save_session(self, session: dict) -> None:
+        try:
+            r = await (await self._client_()).post(f"{self.base_url}/api/cache/quickpicks_session", json=session)
+            r.raise_for_status()
+            logger.debug("Session cache saved.")
+        except Exception as exc:
+            logger.warning(f"Could not save session cache: {exc}")
+
     async def handle(self, url: str, result: dict) -> None:
         if self._client is None:
             self._client = httpx.AsyncClient(timeout=10)

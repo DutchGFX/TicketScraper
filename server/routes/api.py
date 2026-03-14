@@ -2,8 +2,10 @@ from datetime import datetime, timezone
 
 from flask import Blueprint, jsonify, request
 
+import json
+
 from .. import db
-from ..models import Event
+from ..models import Event, ScraperCache
 
 api_bp = Blueprint("api", __name__)
 
@@ -49,6 +51,22 @@ def bulk_enable_scrape():
     Event.query.filter(Event.id.in_(event_ids)).update({"scrape_tickets": enabled}, synchronize_session=False)
     db.session.commit()
     return jsonify({"updated": len(event_ids), "scrape_tickets": enabled})
+
+
+@api_bp.route("/cache/<string:key>")
+def get_cache(key):
+    row = ScraperCache.query.get(key)
+    return jsonify(json.loads(row.value) if row else None)
+
+
+@api_bp.route("/cache/<string:key>", methods=["POST"])
+def set_cache(key):
+    if not (row := ScraperCache.query.get(key)):
+        row = ScraperCache(key=key)
+        db.session.add(row)
+    row.value = json.dumps(request.get_json(force=True))
+    db.session.commit()
+    return jsonify({"ok": True})
 
 
 @api_bp.route("/events/scrape-result", methods=["POST"])
