@@ -20,9 +20,10 @@ import argparse
 import asyncio
 import logging
 import pickle
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
+import pandas as pd
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -70,47 +71,41 @@ def upsert_events(events: list[dict]) -> tuple[int, int]:
     tuple[int, int]
         (inserted, updated) counts
     """
-    inserted = updated = 0
-    incoming_ids = [raw["id"] for raw in events if raw.get("id")]
-    existing = {}
-    for i in range(0, len(incoming_ids), 999):
-        chunk = incoming_ids[i:i + 999]
-        for e in Event.query.filter(Event.id.in_(chunk)).all():
-            existing[e.id] = e
+    valid = [e for e in events if e.get("id")]
+    if not valid:
+        return 0, 0
 
-    for raw in events:
-        event_id = raw.get("id")
-        if not event_id:
-            continue
+    df = pd.json_normalize(valid, errors="ignore")
 
-        name       = raw.get("name", "")
-        url        = raw.get("url")
-        event_date = _parse_event_date(raw)
-        status     = raw.get("dates", {}).get("status", {}).get("code")
-        clf        = (raw.get("classifications") or [{}])[0]
-        segment    = clf.get("segment", {}).get("name")
-        genre      = clf.get("genre", {}).get("name")
-        subgenre   = clf.get("subGenre", {}).get("name")
+    # Extract nested classifications
+    clf = df.get("classifications", pd.Series([[]] * len(df), index=df.index))
+    clf = clf.apply(lambda x: (x or [{}])[0] if isinstance(x, list) else {})
+    df["segment"] = clf.apply(lambda c: c.get("segment", {}).get("name"))
+    df["genre"] = clf.apply(lambda c: c.get("genre", {}).get("name"))
+    df["subgenre"] = clf.apply(lambda c: c.get("subGenre", {}).get("name"))
 
-        if event_id in existing:
-            event            = existing[event_id]
-            event.name       = name
-            event.url        = url
-            event.event_date = event_date
-            event.status     = status
-            event.segment    = segment
-            event.genre      = genre
-            event.subgenre   = subgenre
-            updated += 1
-        else:
-            db.session.add(Event(
-                id=event_id, name=name, url=url, event_date=event_date, status=status,
-                segment=segment, genre=genre, subgenre=subgenre,
-            ))
-            inserted += 1
+    df["status"] = df.get("dates.status.code")
+    df["event_date"] = [_parse_event_date(e) for e in valid]
 
+    cols = ["id", "name", "url", "event_date", "status", "segment", "genre", "subgenre"]
+    df = df[cols].where(df[cols].notna(), other=None)
+
+    # Find existing IDs (chunked for SQLite variable limit)
+    ids = df["id"].tolist()
+    existing_ids = set()
+    for i in range(0, len(ids), 999):
+        existing_ids.update(r.id for r in Event.query.filter(Event.id.in_(ids[i:i + 999])).with_entities(Event.id))
+
+    mask = df["id"].isin(existing_ids)
+    to_insert = df[~mask].to_dict(orient="records")
+    to_update = df[mask].assign(updated_at=datetime.now(timezone.utc).replace(tzinfo=None)).to_dict(orient="records")
+
+    if to_insert:
+        db.session.bulk_insert_mappings(Event, to_insert)
+    if to_update:
+        db.session.bulk_update_mappings(Event, to_update)
     db.session.commit()
-    return inserted, updated
+    return len(to_insert), len(to_update)
 
 
 def main() -> None:

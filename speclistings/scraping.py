@@ -470,23 +470,76 @@ async def fetch_all_quickpicks(context: BrowserContext, base_url: str, first_bod
     return all_picks
 
 
+def _result(url: str, intercepted: dict) -> dict:
+    return {"url": url, "scraped_at": datetime.now(timezone.utc).isoformat(), "intercepted": intercepted}
+
+
+def _refresh_session_cache(cached_qp: dict, qp: dict, intercepted: dict) -> None:
+    """Update cached_qp in-place after a successful browser scrape."""
+    cached_qp.update({"url": qp["url"], "request_headers": qp["request_headers"]})
+    if "totalpricerange" in intercepted:
+        cached_qp["totalpricerange"] = intercepted["totalpricerange"]
+    intercepted["_session_refreshed"] = True
+
+
+async def _direct_scrape(context: BrowserContext, url: str, cached_qp: dict) -> dict | None:
+    """
+    Attempt to scrape via the direct API path using cached session headers.
+    Returns a result dict on success, or None to signal fallback to browser.
+    """
+    t0 = time.perf_counter()
+    qp = await _try_quickpicks_direct(context, url, cached_qp)
+    if qp is None:
+        logger.debug(f"Direct attempt failed in {time.perf_counter() - t0:.1f}s — falling back to browser for {url}")
+        return None
+    all_picks = await fetch_all_quickpicks(context, qp["url"], qp["body"], qp["request_headers"])
+    qp["body"]["picks"] = all_picks
+    intercepted = {"quickpicks": qp}
+    if "totalpricerange" in cached_qp:
+        intercepted["totalpricerange"] = cached_qp["totalpricerange"]
+    logger.info(f"Quickpicks complete (direct): {len(all_picks)} seat groups  [{url}]  ({time.perf_counter() - t0:.1f}s)")
+    return _result(url, intercepted)
+
+
+async def _browser_scrape(context: BrowserContext, url: str, cached_qp: dict | None) -> dict:
+    """Full browser page load with XHR interception and quickpicks pagination."""
+    page = await context.new_page()
+    intercepted: dict = {}
+    try:
+        await _block_resources(page)
+        t0 = time.perf_counter()
+        nav_response = await page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+        logger.debug(f"page.goto completed in {time.perf_counter() - t0:.1f}s  status={nav_response.status if nav_response else 'none'}  [{url}]")
+        if nav_response and nav_response.status == 403:
+            raise ForbiddenError(f"403 on page navigation: {url}")
+        t1 = time.perf_counter()
+        await wait_for_intercepts(page, intercepted)
+        logger.debug(f"wait_for_intercepts completed in {time.perf_counter() - t1:.1f}s  got={list(intercepted.keys())}  [{url}]")
+        if "__blocked__" in intercepted:
+            raise ForbiddenError(f"403 on intercepted API call: {intercepted['__blocked__']}")
+    finally:
+        await page.close()
+
+    if "quickpicks" in intercepted:
+        qp = intercepted["quickpicks"]
+        all_picks = await fetch_all_quickpicks(context, qp["url"], qp["body"], qp["request_headers"])
+        qp["body"]["picks"] = all_picks
+        logger.info(f"Quickpicks complete: {len(all_picks)} seat groups  [{url}]")
+        if cached_qp is not None:
+            _refresh_session_cache(cached_qp, qp, intercepted)
+    else:
+        logger.warning(f"No quickpicks intercepted (missing: {TARGET_KEYS - intercepted.keys()})  [{url}]")
+
+    return _result(url, intercepted)
+
+
 async def scrape_event(url: str, context: BrowserContext | None = None, cached_qp: dict | None = None) -> dict:
     """
     Navigate to a Ticketmaster event page and collect all ticket inventory.
 
-    Intercepts the quickpicks and totalpricerange XHR responses during page
-    load, then paginates through all quickpicks using the browser context to
-    reuse the session. The quickpicks body's picks[] is replaced with the full
-    list.
-
-    If context is provided it is reused and NOT closed, enabling multiple
-    events to be scraped in a single browser session. If None, a browser is
-    created and closed automatically.
-
-    If cached_qp is provided (a dict populated by a previous call), a direct
-    API request is attempted first to skip the full browser page load. On
-    success cached_qp is updated with the latest session headers; on failure
-    the scrape falls back to a full browser load automatically.
+    If cached_qp is provided, a direct API request is attempted first to skip
+    the full browser page load. On failure falls back to a full browser load.
+    If context is None, a browser is created and closed automatically.
 
     Parameters
     ----------
@@ -495,9 +548,8 @@ async def scrape_event(url: str, context: BrowserContext | None = None, cached_q
     context : BrowserContext, optional
         Existing browser context to reuse across calls.
     cached_qp : dict, optional
-        Mutable dict carrying the most recent quickpicks intercept state
-        (keys: url, request_headers). Updated in-place after each successful
-        intercept so the next call can attempt the direct path.
+        Mutable dict carrying the most recent quickpicks session state.
+        Updated in-place after each successful browser intercept.
 
     Returns
     -------
@@ -509,60 +561,10 @@ async def scrape_event(url: str, context: BrowserContext | None = None, cached_q
     if context is None:
         _pw = await async_playwright().start()
         _browser, context = await make_browser(_pw)
-
     try:
-        intercepted: dict[str, dict] = {}
-
-        # --- Fast path: skip browser navigation if we have cached session headers ---
-        if cached_qp:
-            t0 = time.perf_counter()
-            qp = await _try_quickpicks_direct(context, url, cached_qp)
-            if qp is not None:
-                all_picks = await fetch_all_quickpicks(context, qp["url"], qp["body"], qp["request_headers"])
-                qp["body"]["picks"] = all_picks
-                intercepted["quickpicks"] = qp
-                if "totalpricerange" in cached_qp:
-                    intercepted["totalpricerange"] = cached_qp["totalpricerange"]
-                logger.info(f"Quickpicks complete (direct): {len(all_picks)} seat groups  [{url}]  ({time.perf_counter() - t0:.1f}s)")
-                return {"url": url, "scraped_at": datetime.now(timezone.utc).isoformat(), "intercepted": intercepted}
-            logger.debug(f"Direct attempt failed in {time.perf_counter() - t0:.1f}s — falling back to browser for {url}")
-
-        # --- Slow path: full browser page load + XHR interception ---
-        page = await context.new_page()
-        try:
-            await _block_resources(page)
-
-            t0 = time.perf_counter()
-            nav_response = await page.goto(url, wait_until="domcontentloaded", timeout=60_000)
-            logger.debug(f"page.goto completed in {time.perf_counter() - t0:.1f}s  status={nav_response.status if nav_response else 'none'}  [{url}]")
-            if nav_response and nav_response.status == 403:
-                raise ForbiddenError(f"403 on page navigation: {url}")
-
-            t1 = time.perf_counter()
-            await wait_for_intercepts(page, intercepted)
-            logger.debug(f"wait_for_intercepts completed in {time.perf_counter() - t1:.1f}s  got={list(intercepted.keys())}  [{url}]")
-
-            if "__blocked__" in intercepted:
-                raise ForbiddenError(f"403 on intercepted API call: {intercepted['__blocked__']}")
-        finally:
-            await page.close()
-
-        if "quickpicks" in intercepted:
-            qp = intercepted["quickpicks"]
-            all_picks = await fetch_all_quickpicks(context, qp["url"], qp["body"], qp["request_headers"])
-            qp["body"]["picks"] = all_picks
-            logger.info(f"Quickpicks complete: {len(all_picks)} seat groups  [{url}]")
-            # Update cached state for the next event's direct attempt
-            if cached_qp is not None:
-                cached_qp.update({"url": qp["url"], "request_headers": qp["request_headers"]})
-                if "totalpricerange" in intercepted:
-                    cached_qp["totalpricerange"] = intercepted["totalpricerange"]
-                intercepted["_session_refreshed"] = True
-        else:
-            logger.warning(f"No quickpicks intercepted (missing: {TARGET_KEYS - intercepted.keys()})  [{url}]")
-
-        return {"url": url, "scraped_at": datetime.now(timezone.utc).isoformat(), "intercepted": intercepted}
-
+        if cached_qp and (result := await _direct_scrape(context, url, cached_qp)) is not None:
+            return result
+        return await _browser_scrape(context, url, cached_qp)
     finally:
         if _browser:
             await _browser.close()

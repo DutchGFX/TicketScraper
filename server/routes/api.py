@@ -24,10 +24,12 @@ def scrape_urls():
         .filter(Event.url.like("https://www.ticketmaster.com/%"))
         .filter(Event.event_date >= datetime.now(timezone.utc).replace(tzinfo=None))
         .order_by(Event.event_date.asc())
-        .with_entities(Event.url)
+        .with_entities(Event.url, Event.last_scrape_status, Event.last_seat_count)
         .all()
     )
-    return jsonify([r.url for r in rows])
+    urls = [url for url, status, seats in rows if not (status == "ok" and seats == 0)]
+    skipped = len(rows) - len(urls)
+    return jsonify({"urls": urls, "skipped": skipped})
 
 
 @api_bp.route("/events/<string:event_id>")

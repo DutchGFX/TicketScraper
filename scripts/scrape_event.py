@@ -34,12 +34,7 @@ CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Scrape a Ticketmaster event page.")
-    parser.add_argument(
-        "url",
-        nargs="?",
-        default="https://www.ticketmaster.com/wwe-monday-night-raw-boston-massachusetts-03-23-2026/event/0100635FC1A1BF4B",
-        help="Ticketmaster event page URL",
-    )
+    parser.add_argument("url", help="Ticketmaster event page URL")
     return parser.parse_args()
 
 

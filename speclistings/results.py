@@ -21,7 +21,8 @@ def _build_offers(intercepted: dict) -> list[dict]:
     price_range = get_price_range(intercepted)
     price_df = build_price_df(price_range) if price_range else pd.DataFrame(columns=["offer_id", "price"])
     df = build_picks_df(picks, price_df).drop(columns=["max_qty"])
-    return df.where(df.notna(), other=None).to_dict(orient="records")
+    df = df.replace([float("inf"), float("-inf"), float("nan")], None)
+    return df.to_dict(orient="records")
 
 
 class ResultHandler(Protocol):
@@ -80,7 +81,7 @@ class DBResultHandler:
             seat_count = 0
             offers = None
         elif "quickpicks" in intercepted:
-            offers = _build_offers(intercepted)
+            offers = _build_offers(intercepted) if "totalpricerange" in intercepted else None
             status = "ok"
             seat_count = len(get_quickpicks(intercepted) or [])  # picks = seat groups
         else:

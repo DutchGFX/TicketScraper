@@ -61,6 +61,7 @@ class ScrapingPool:
         slots_per_browser = ceil(self.slots / self.browsers)
         return self._browsers[slot_id // slots_per_browser]
 
+
     async def __aenter__(self):
         self._pw = await async_playwright().start()
         self._browsers = [await _launch_browser(self._pw, self.headless) for _ in range(self.browsers)]

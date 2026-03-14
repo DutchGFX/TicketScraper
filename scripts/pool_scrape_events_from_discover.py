@@ -50,8 +50,9 @@ logger = logging.getLogger(__name__)
 def load_urls_from_api() -> list[str]:
     r = requests.get(f"{DEFAULT_API_URL}/api/events/scrape-urls", timeout=10)
     r.raise_for_status()
-    urls = r.json()
-    logger.info(f"Loaded {len(urls)} event(s) from API (scrape_tickets=True)")
+    data = r.json()
+    urls, skipped = data["urls"], data["skipped"]
+    logger.info(f"Loaded {len(urls)} event(s) from API ({skipped} skipped — ok with 0 seats)")
     return urls
 
 
