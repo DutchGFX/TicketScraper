@@ -6,9 +6,10 @@ from pathlib import Path
 from typing import Protocol
 
 import httpx
+import pandas as pd
 
 from speclistings.io import slugify
-from speclistings.parsers import get_quickpicks, get_price_range, build_price_df
+from speclistings.parsers import get_quickpicks, get_price_range, build_price_df, build_picks_df
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -18,25 +19,9 @@ CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
 def _build_offers(intercepted: dict) -> list[dict]:
     picks = get_quickpicks(intercepted) or []
     price_range = get_price_range(intercepted)
-    price_df = build_price_df(price_range) if price_range else None
-
-    offers = []
-    for pick in picks:
-        section, row, inv_type = pick.get("section"), pick.get("row"), pick.get("type")
-        for og in pick.get("offerGroups", []):
-            oid = (og.get("offers") or [""])[0]
-            seat_list = og.get("seats") or []
-            price = None
-            if price_df is not None and not price_df.empty:
-                match = price_df.loc[price_df["offer_id"] == oid, "price"]
-                price = None if match.empty else match.iloc[0]
-                price = None if price != price else float(price)  # NaN → None
-            offers.append({
-                "section": section, "row": row, "offer_id": oid,
-                "seats": ", ".join(seat_list), "num_seats": len(seat_list),
-                "inv_type": inv_type, "price": price,
-            })
-    return offers
+    price_df = build_price_df(price_range) if price_range else pd.DataFrame(columns=["offer_id", "price"])
+    df = build_picks_df(picks, price_df).drop(columns=["max_qty"])
+    return df.where(df.notna(), other=None).to_dict(orient="records")
 
 
 class ResultHandler(Protocol):
@@ -104,7 +89,7 @@ class DBResultHandler:
             offers = None
 
         scraped_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
-        payload = {"url": url, "status": status, "seat_count": seat_count,
+        payload = {"url"       : url, "status": status, "seat_count": seat_count,
                    "scraped_at": scraped_at, "offers": offers}
 
         try:
