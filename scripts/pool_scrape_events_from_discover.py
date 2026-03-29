@@ -39,7 +39,9 @@ logging.getLogger().setLevel(logging.DEBUG)  # override if basicConfig was a no-
 
 _log_path = Path(__file__).parent.parent / "logs" / "pool_scrape.log"
 _log_path.parent.mkdir(exist_ok=True)
-logging.root.addHandler(logging.FileHandler(_log_path, encoding="utf-8"))
+_fh = logging.FileHandler(_log_path, encoding="utf-8", mode="w")
+_fh.setFormatter(logging.root.handlers[0].formatter)
+logging.root.addHandler(_fh)
 logging.getLogger("urllib3").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
