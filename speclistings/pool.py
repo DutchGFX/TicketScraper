@@ -65,10 +65,11 @@ class ScrapingPool:
     async def __aenter__(self):
         self._pw = await async_playwright().start()
         self._browsers = [await _launch_browser(self._pw, self.headless) for _ in range(self.browsers)]
-        if self.result_handler and hasattr(self.result_handler, "load_session"):
-            self._initial_session = await self.result_handler.load_session() or {}
-            if self._initial_session:
-                logger.info("Loaded session cache from DB.")
+        # Session loading disabled — each slot cold-starts its own session independently
+        # if self.result_handler and hasattr(self.result_handler, "load_session"):
+        #     self._initial_session = await self.result_handler.load_session() or {}
+        #     if self._initial_session:
+        #         logger.info("Loaded session cache from DB.")
         self._worker_tasks = [asyncio.create_task(self._worker(i)) for i in range(self.slots)]
         logger.info(f"Pool started: {self.slots} slot(s) across {self.browsers} browser(s)")
         return self
@@ -131,10 +132,7 @@ class ScrapingPool:
 
                 except Exception as exc:
                     self._failures[url] = n = self._failures.get(url, 0) + 1
-                    logger.warning(
-                        f"[slot {slot_id}] Error (failure {n}/{self.max_retries}): {exc!s}\n"
-                        f"  url={url}"
-                    )
+                    logger.warning(f"[slot {slot_id}] Error (failure {n}/{self.max_retries}): {str(exc).splitlines()[0]}  url={url}")
                     if n < self.max_retries:
                         await self._queue.put(url)
                     else:

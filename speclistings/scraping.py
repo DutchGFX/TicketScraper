@@ -23,7 +23,7 @@ QUICKPICKS_PAGE_SIZE = 40
 BLOCKED_RESOURCE_TYPES = {"image", "media", "font", "stylesheet", "other"}
 
 TARGET_ENDPOINTS = [
-    ("totalpricerange", lambda u: "totalpricerange" in u and "by=offers" in u),
+    # ("totalpricerange", lambda u: "totalpricerange" in u and "by=offers" in u),  # disabled
     ("quickpicks", lambda u: "/quickpicks" in u.split("?")[0]),
 ]
 TARGET_KEYS = {key for key, _ in TARGET_ENDPOINTS}
