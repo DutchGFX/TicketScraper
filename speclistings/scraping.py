@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
-from playwright.async_api import Browser, BrowserContext, Page, Response, async_playwright
+from patchright.async_api import Browser, BrowserContext, Page, Response, async_playwright
 
 logging.getLogger("httpx").setLevel(logging.WARNING)  # disable logging for HTTPX
 
@@ -221,7 +221,7 @@ async def _launch_browser(pw, headless: bool = True) -> Browser:
     if not os.environ.get("PROXY_CA_CERT"):
         # Fall back to ignoring cert errors when no trusted CA cert is configured
         args.append("--ignore-certificate-errors")
-    browser = await pw.chromium.launch(headless=headless, args=args)
+    browser = await pw.chromium.launch(headless=headless, channel="chrome", args=args)
     logger.info(f"Browser launched in {time.perf_counter() - t0:.2f}s")
     return browser
 
