@@ -81,7 +81,7 @@ class DBResultHandler:
             seat_count = 0
             offers = None
         elif "quickpicks" in intercepted:
-            offers = _build_offers(intercepted) if "totalpricerange" in intercepted else None
+            offers = _build_offers(intercepted)
             status = "ok"
             seat_count = len(get_quickpicks(intercepted) or [])  # picks = seat groups
         else:

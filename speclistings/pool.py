@@ -92,6 +92,7 @@ class ScrapingPool:
         await self._queue.join()
 
     async def _worker(self, slot_id: int) -> None:
+        await asyncio.sleep(slot_id * 0.25)  # stagger startup to avoid simultaneous browser loads
         context = await make_context(self._browser_for_slot(slot_id))
         cached_qp: dict = dict(self._initial_session)
         logger.info(f"[slot {slot_id}] Ready.")

@@ -419,7 +419,7 @@ async def fetch_quickpicks_page(context: BrowserContext, base_url: str, offset: 
     headers = {k: v for k, v in request_headers.items() if not k.startswith(":")}
     try:
         t0 = time.perf_counter()
-        response = await context.request.get(url, headers=headers, timeout=120_000)
+        response = await context.request.get(url, headers=headers, timeout=12_000)
         logger.debug(f"pagination offset={offset} HTTP {response.status} in {time.perf_counter() - t0:.1f}s")
     except Exception as exc:
         logger.warning(f"quickpicks page offset={offset} connection error after {time.perf_counter() - t0:.1f}s: {str(exc).splitlines()[0]}")
@@ -435,7 +435,10 @@ async def fetch_quickpicks_page(context: BrowserContext, base_url: str, offset: 
 
 async def fetch_all_quickpicks(context: BrowserContext, base_url: str, first_body: dict, request_headers: dict):
     """
-    Paginate through all quickpicks using Playwright's API request context.
+    Paginate through all quickpicks concurrently using Playwright's API request context.
+
+    Fires all remaining pages in parallel (each slot has its own session, so concurrent
+    requests within a slot do not conflict with other slots).
 
     Parameters
     ----------
@@ -452,17 +455,21 @@ async def fetch_all_quickpicks(context: BrowserContext, base_url: str, first_bod
     Returns
     -------
     list[dict]
-        Flat list of all pick dicts across all pages.
+        Flat list of all pick dicts across all pages, in offset order.
     """
     total = first_body.get("total", 0)
-    all_picks = list(first_body.get("picks", []))
-    pages_needed = (total - len(all_picks) + QUICKPICKS_PAGE_SIZE - 1) // QUICKPICKS_PAGE_SIZE
-    if pages_needed > 0:
-        logger.debug(f"  Quickpicks: {len(all_picks)}/{total} seat groups — fetching {pages_needed} more page(s)")
+    first_picks = list(first_body.get("picks", []))
+    pages_needed = (total - len(first_picks) + QUICKPICKS_PAGE_SIZE - 1) // QUICKPICKS_PAGE_SIZE
+    if pages_needed == 0:
+        return first_picks
 
-    for i in range(pages_needed):
-        offset = (i + 1) * QUICKPICKS_PAGE_SIZE
-        body = await fetch_quickpicks_page(context, base_url, offset, request_headers)
+    logger.debug(f"  Quickpicks: {len(first_picks)}/{total} seat groups — fetching {pages_needed} more page(s) in parallel")
+    offsets = [(i + 1) * QUICKPICKS_PAGE_SIZE for i in range(pages_needed)]
+    results = await asyncio.gather(
+        *[fetch_quickpicks_page(context, base_url, offset, request_headers) for offset in offsets]
+    )
+    all_picks = first_picks[:]
+    for offset, body in zip(offsets, results):
         picks = body.get("picks", [])
         all_picks.extend(picks)
         logger.debug(f"[+] offset={offset}  got {len(picks)}  total so far={len(all_picks)}")
@@ -486,11 +493,13 @@ async def _direct_scrape(context: BrowserContext, url: str, cached_qp: dict) -> 
     """
     Attempt to scrape via the direct API path using cached session headers.
     Returns a result dict on success, or None to signal fallback to browser.
+    On 403, clears cached_qp so the next call forces a fresh browser session.
     """
     t0 = time.perf_counter()
     qp = await _try_quickpicks_direct(context, url, cached_qp)
     if qp is None:
         logger.debug(f"Direct attempt failed in {time.perf_counter() - t0:.1f}s — falling back to browser for {url}")
+        cached_qp.clear()  # session is dead; force browser reload on next event to re-establish
         return None
     all_picks = await fetch_all_quickpicks(context, qp["url"], qp["body"], qp["request_headers"])
     qp["body"]["picks"] = all_picks
