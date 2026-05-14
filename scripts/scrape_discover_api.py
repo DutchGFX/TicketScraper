@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """
-Scrape events from the Ticketmaster Discovery API (fast, no browser)
-and upsert them into the database.
+Scrape events from the Ticketmaster Discovery API (fast, no browser).
+Saves results to a pickle and optionally upserts them into the database.
 
 Requires TICKETMASTER_API_KEY environment variable.
 Get a free key at: https://developer.ticketmaster.com/
 
 By default, fetches 1000 events. Pass --num-events -1 to fetch all.
+Pass --no-db to skip the database upsert and produce a pickle only.
 
 Usage
 -----
-python scripts/scrape_discover_api.py
-python scripts/scrape_discover_api.py --postal-code 02101 --radius 50
+python scripts/scrape_discover_api.py --no-db
+python scripts/scrape_discover_api.py --no-db --postal-code 02101 --radius 50
 python scripts/scrape_discover_api.py --num-events 5000
 python scripts/scrape_discover_api.py --num-events -1 --end-date 2026-06-01
 """
@@ -29,8 +30,6 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from speclistings.scraping import discover_all_events
-from server import create_app, db
-from server.models import Event
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-8s %(name)s  %(message)s")
 logger = logging.getLogger(__name__)
@@ -45,6 +44,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--end-date", default=None, metavar='YYYY-MM-DD', help="Include events up to this date")
     parser.add_argument("--num-events", type=int, default=1000, metavar='N', help="# of events to fetch (-1 for all)")
     parser.add_argument("--no-pickle", action="store_true", help="Skip saving the pickle cache file")
+    parser.add_argument("--no-db", action="store_true", help="Skip database upsert (pickle only)")
     return parser.parse_args()
 
 
@@ -125,10 +125,13 @@ def main() -> None:
         logger.info(f"Pickle saved → {out_path}")
 
     # Upsert into DB
-    app = create_app()
-    with app.app_context():
-        inserted, updated = upsert_events(events)
-        logger.info(f"DB upsert complete: {inserted} inserted, {updated} updated ({len(events)} total)")
+    if not args.no_db:
+        from server import create_app, db  # noqa: PLC0415
+        from server.models import Event    # noqa: PLC0415
+        app = create_app()
+        with app.app_context():
+            inserted, updated = upsert_events(events)
+            logger.info(f"DB upsert complete: {inserted} inserted, {updated} updated ({len(events)} total)")
 
 
 if __name__ == "__main__":
